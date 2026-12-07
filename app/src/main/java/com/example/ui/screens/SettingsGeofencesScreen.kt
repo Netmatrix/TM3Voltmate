@@ -75,6 +75,7 @@ import com.example.data.TeslaFleetRegion
 fun SettingsGeofencesScreen(
     userEmail: String?,
     userDisplayName: String?,
+    isCloudAuthEnabled: Boolean = true,
     vehicles: List<Vehicle>,
     geofences: List<Geofence>,
     serverConfig: TeslaMateServerConfig,
@@ -510,19 +511,27 @@ fun SettingsGeofencesScreen(
                             )
                         }
                     }
-                    OutlinedButton(
-                        onClick = onSignOutClick,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("sign_out_button"),
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, VampireCrimson.copy(alpha = 0.6f)),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = VampireCrimson)
-                    ) {
-                        Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Terminar Sessão")
+                    if (isCloudAuthEnabled) {
+                        OutlinedButton(
+                            onClick = onSignOutClick,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("sign_out_button"),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, VampireCrimson.copy(alpha = 0.6f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = VampireCrimson)
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Terminar Sessão")
+                        }
+                    } else {
+                        Text(
+                            text = "Este APK está a correr em modo local + Servidor Windows. Para ativar Google Sign-In + Cloud Firestore, configura o secret GOOGLE_SERVICES_JSON_BASE64 no GitHub e gera novo APK.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SteelMuted
+                        )
                     }
                 }
             }

@@ -9,6 +9,7 @@ import com.example.data.ChargerType
 import com.example.data.DriveSession
 import com.example.data.Geofence
 import com.example.data.ServerConfigStore
+import com.example.data.TelemetryRepository
 import com.example.data.TeslaFleetApiClient
 import com.example.data.TeslaFleetConfig
 import com.example.data.TeslaFleetRegion
@@ -17,7 +18,6 @@ import com.example.data.TeslaMateServerConfig
 import com.example.data.UiState
 import com.example.data.Vehicle
 import com.example.data.VehicleState
-import com.example.data.VoltMateRepository
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -66,7 +66,7 @@ enum class DriveFilter(val label: String) {
 }
 
 class VoltMateViewModel(
-    private val repository: VoltMateRepository,
+    private val repository: TelemetryRepository,
     private val serverConfigStore: ServerConfigStore,
     private val apiClient: TeslaMateApiClient,
     private val fleetApiClient: TeslaFleetApiClient,

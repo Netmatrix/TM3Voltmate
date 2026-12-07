@@ -1,8 +1,10 @@
 package com.example.data
 
 import android.content.Context
+import android.util.Log
 import com.example.R
 import com.google.firebase.Firebase
+import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
@@ -11,17 +13,60 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.UUID
+
+interface TelemetryRepository {
+    fun observeVehicles(userId: String): Flow<List<Vehicle>>
+    fun observeDrives(userId: String): Flow<List<DriveSession>>
+    fun observeCharges(userId: String): Flow<List<ChargeSession>>
+    fun observeBatteryLogs(userId: String): Flow<List<BatteryHealthLog>>
+    fun observeGeofences(userId: String): Flow<List<Geofence>>
+
+    suspend fun ensureUserProfile(displayName: String, email: String?): Result<Unit>
+    suspend fun addVehicle(vehicle: Vehicle): Result<String>
+    suspend fun updateVehicleTelemetry(
+        vehicleId: String,
+        batteryLevel: Int,
+        chargeLimitSoc: Int,
+        ratedRangeKm: Double,
+        odometerKm: Double,
+        state: VehicleState,
+        softwareVersion: String,
+        insideTempC: Double,
+        outsideTempC: Double,
+        sentryActive: Boolean,
+        climateActive: Boolean,
+        pluggedIn: Boolean,
+        currentCapacityKwh: Double? = null
+    ): Result<Unit>
+    suspend fun deleteVehicle(vehicleId: String): Result<Unit>
+    suspend fun addDrive(drive: DriveSession): Result<Unit>
+    suspend fun deleteDrive(driveId: String): Result<Unit>
+    suspend fun addCharge(charge: ChargeSession): Result<Unit>
+    suspend fun deleteCharge(chargeId: String): Result<Unit>
+    suspend fun addBatteryLog(log: BatteryHealthLog): Result<Unit>
+    suspend fun deleteBatteryLog(logId: String): Result<Unit>
+    suspend fun addGeofence(geofence: Geofence): Result<Unit>
+    suspend fun deleteGeofence(geofenceId: String): Result<Unit>
+}
 
 class VoltMateRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = Firebase.auth
-) {
+) : TelemetryRepository {
     constructor(context: Context) : this(
         FirebaseFirestore.getInstance(
             context.applicationContext.getString(R.string.firestore_database_id)
@@ -66,22 +111,22 @@ class VoltMateRepository(
         )
     }
 
-    fun observeVehicles(userId: String): Flow<List<Vehicle>> =
+    override fun observeVehicles(userId: String): Flow<List<Vehicle>> =
         observeSubcollection(userId, "vehicles", Vehicle::class.java)
 
-    fun observeDrives(userId: String): Flow<List<DriveSession>> =
+    override fun observeDrives(userId: String): Flow<List<DriveSession>> =
         observeSubcollection(userId, "drives", DriveSession::class.java)
 
-    fun observeCharges(userId: String): Flow<List<ChargeSession>> =
+    override fun observeCharges(userId: String): Flow<List<ChargeSession>> =
         observeSubcollection(userId, "charges", ChargeSession::class.java)
 
-    fun observeBatteryLogs(userId: String): Flow<List<BatteryHealthLog>> =
+    override fun observeBatteryLogs(userId: String): Flow<List<BatteryHealthLog>> =
         observeSubcollection(userId, "batteryLogs", BatteryHealthLog::class.java)
 
-    fun observeGeofences(userId: String): Flow<List<Geofence>> =
+    override fun observeGeofences(userId: String): Flow<List<Geofence>> =
         observeSubcollection(userId, "geofences", Geofence::class.java)
 
-    suspend fun ensureUserProfile(displayName: String, email: String?): Result<Unit> {
+    override suspend fun ensureUserProfile(displayName: String, email: String?): Result<Unit> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}"
         return try {
             val uid = requireUserId()
@@ -110,7 +155,7 @@ class VoltMateRepository(
         }
     }
 
-    suspend fun addVehicle(vehicle: Vehicle): Result<String> {
+    override suspend fun addVehicle(vehicle: Vehicle): Result<String> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/vehicles"
         return try {
             val uid = requireUserId()
@@ -152,7 +197,7 @@ class VoltMateRepository(
         }
     }
 
-    suspend fun updateVehicleTelemetry(
+    override suspend fun updateVehicleTelemetry(
         vehicleId: String,
         batteryLevel: Int,
         chargeLimitSoc: Int,
@@ -165,7 +210,7 @@ class VoltMateRepository(
         sentryActive: Boolean,
         climateActive: Boolean,
         pluggedIn: Boolean,
-        currentCapacityKwh: Double? = null
+        currentCapacityKwh: Double?
     ): Result<Unit> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/vehicles/$vehicleId"
         return try {
@@ -200,10 +245,10 @@ class VoltMateRepository(
         }
     }
 
-    suspend fun deleteVehicle(vehicleId: String): Result<Unit> =
+    override suspend fun deleteVehicle(vehicleId: String): Result<Unit> =
         deleteSubdoc("vehicles", vehicleId)
 
-    suspend fun addDrive(drive: DriveSession): Result<Unit> {
+    override suspend fun addDrive(drive: DriveSession): Result<Unit> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/drives"
         return try {
             val uid = requireUserId()
@@ -245,10 +290,10 @@ class VoltMateRepository(
         }
     }
 
-    suspend fun deleteDrive(driveId: String): Result<Unit> =
+    override suspend fun deleteDrive(driveId: String): Result<Unit> =
         deleteSubdoc("drives", driveId)
 
-    suspend fun addCharge(charge: ChargeSession): Result<Unit> {
+    override suspend fun addCharge(charge: ChargeSession): Result<Unit> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/charges"
         return try {
             val uid = requireUserId()
@@ -289,10 +334,10 @@ class VoltMateRepository(
         }
     }
 
-    suspend fun deleteCharge(chargeId: String): Result<Unit> =
+    override suspend fun deleteCharge(chargeId: String): Result<Unit> =
         deleteSubdoc("charges", chargeId)
 
-    suspend fun addBatteryLog(log: BatteryHealthLog): Result<Unit> {
+    override suspend fun addBatteryLog(log: BatteryHealthLog): Result<Unit> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/batteryLogs"
         return try {
             val uid = requireUserId()
@@ -322,10 +367,10 @@ class VoltMateRepository(
         }
     }
 
-    suspend fun deleteBatteryLog(logId: String): Result<Unit> =
+    override suspend fun deleteBatteryLog(logId: String): Result<Unit> =
         deleteSubdoc("batteryLogs", logId)
 
-    suspend fun addGeofence(geofence: Geofence): Result<Unit> {
+    override suspend fun addGeofence(geofence: Geofence): Result<Unit> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/geofences"
         return try {
             val uid = requireUserId()
@@ -354,7 +399,7 @@ class VoltMateRepository(
         }
     }
 
-    suspend fun deleteGeofence(geofenceId: String): Result<Unit> =
+    override suspend fun deleteGeofence(geofenceId: String): Result<Unit> =
         deleteSubdoc("geofences", geofenceId)
 
     private suspend fun deleteSubdoc(subcollection: String, docId: String): Result<Unit> {
@@ -371,6 +416,364 @@ class VoltMateRepository(
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, docPath)
             Result.failure(e)
+        }
+    }
+}
+
+/**
+ * Fallback repository used ONLY when an APK was compiled in CI without google-services.json
+ * (so FirebaseApp is not initialized). Prevents startup crashes and allows full use with the
+ * TM3voltmate Windows Server Internet Bridge / Direct Port and Tesla Fleet API.
+ */
+class LocalBridgeTelemetryRepository(context: Context) : TelemetryRepository {
+    private val storeFile = File(context.applicationContext.filesDir, "tm3voltmate_local_store.json")
+    private val vehiclesFlow = MutableStateFlow<List<Vehicle>>(emptyList())
+    private val drivesFlow = MutableStateFlow<List<DriveSession>>(emptyList())
+    private val chargesFlow = MutableStateFlow<List<ChargeSession>>(emptyList())
+    private val batteryLogsFlow = MutableStateFlow<List<BatteryHealthLog>>(emptyList())
+    private val geofencesFlow = MutableStateFlow<List<Geofence>>(emptyList())
+
+    init {
+        loadFromDisk()
+    }
+
+    override fun observeVehicles(userId: String): Flow<List<Vehicle>> = vehiclesFlow.asStateFlow()
+    override fun observeDrives(userId: String): Flow<List<DriveSession>> = drivesFlow.asStateFlow()
+    override fun observeCharges(userId: String): Flow<List<ChargeSession>> = chargesFlow.asStateFlow()
+    override fun observeBatteryLogs(userId: String): Flow<List<BatteryHealthLog>> = batteryLogsFlow.asStateFlow()
+    override fun observeGeofences(userId: String): Flow<List<Geofence>> = geofencesFlow.asStateFlow()
+
+    override suspend fun ensureUserProfile(displayName: String, email: String?): Result<Unit> = Result.success(Unit)
+
+    override suspend fun addVehicle(vehicle: Vehicle): Result<String> = runCatching {
+        val id = UUID.randomUUID().toString()
+        val now = Timestamp.now()
+        val item = vehicle.copy(id = id, userId = "local", createdAt = now, updatedAt = now)
+        vehiclesFlow.value = vehiclesFlow.value + item
+        persistToDisk()
+        id
+    }
+
+    override suspend fun updateVehicleTelemetry(
+        vehicleId: String,
+        batteryLevel: Int,
+        chargeLimitSoc: Int,
+        ratedRangeKm: Double,
+        odometerKm: Double,
+        state: VehicleState,
+        softwareVersion: String,
+        insideTempC: Double,
+        outsideTempC: Double,
+        sentryActive: Boolean,
+        climateActive: Boolean,
+        pluggedIn: Boolean,
+        currentCapacityKwh: Double?
+    ): Result<Unit> = runCatching {
+        vehiclesFlow.value = vehiclesFlow.value.map { car ->
+            if (car.id == vehicleId) {
+                car.copy(
+                    batteryLevel = batteryLevel.coerceIn(0, 100),
+                    chargeLimitSoc = chargeLimitSoc.coerceIn(50, 100),
+                    ratedRangeKm = ratedRangeKm.coerceIn(0.0, 2000.0),
+                    odometerKm = odometerKm.coerceIn(0.0, 2000000.0),
+                    state = state.name,
+                    softwareVersion = softwareVersion.trim().take(40),
+                    insideTempC = insideTempC.coerceIn(-40.0, 80.0),
+                    outsideTempC = outsideTempC.coerceIn(-50.0, 70.0),
+                    sentryActive = sentryActive,
+                    climateActive = climateActive,
+                    pluggedIn = pluggedIn,
+                    currentCapacityKwh = currentCapacityKwh?.coerceIn(5.0, 300.0) ?: car.currentCapacityKwh,
+                    updatedAt = Timestamp.now()
+                )
+            } else car
+        }
+        persistToDisk()
+    }
+
+    override suspend fun deleteVehicle(vehicleId: String): Result<Unit> = runCatching {
+        vehiclesFlow.value = vehiclesFlow.value.filterNot { it.id == vehicleId }
+        persistToDisk()
+    }
+
+    override suspend fun addDrive(drive: DriveSession): Result<Unit> = runCatching {
+        val now = Timestamp.now()
+        val item = drive.copy(id = UUID.randomUUID().toString(), userId = "local", createdAt = now, updatedAt = now)
+        drivesFlow.value = listOf(item) + drivesFlow.value
+        persistToDisk()
+    }
+
+    override suspend fun deleteDrive(driveId: String): Result<Unit> = runCatching {
+        drivesFlow.value = drivesFlow.value.filterNot { it.id == driveId }
+        persistToDisk()
+    }
+
+    override suspend fun addCharge(charge: ChargeSession): Result<Unit> = runCatching {
+        val now = Timestamp.now()
+        val item = charge.copy(id = UUID.randomUUID().toString(), userId = "local", createdAt = now, updatedAt = now)
+        chargesFlow.value = listOf(item) + chargesFlow.value
+        persistToDisk()
+    }
+
+    override suspend fun deleteCharge(chargeId: String): Result<Unit> = runCatching {
+        chargesFlow.value = chargesFlow.value.filterNot { it.id == chargeId }
+        persistToDisk()
+    }
+
+    override suspend fun addBatteryLog(log: BatteryHealthLog): Result<Unit> = runCatching {
+        val now = Timestamp.now()
+        val item = log.copy(id = UUID.randomUUID().toString(), userId = "local", createdAt = now, updatedAt = now)
+        batteryLogsFlow.value = listOf(item) + batteryLogsFlow.value
+        persistToDisk()
+    }
+
+    override suspend fun deleteBatteryLog(logId: String): Result<Unit> = runCatching {
+        batteryLogsFlow.value = batteryLogsFlow.value.filterNot { it.id == logId }
+        persistToDisk()
+    }
+
+    override suspend fun addGeofence(geofence: Geofence): Result<Unit> = runCatching {
+        val now = Timestamp.now()
+        val item = geofence.copy(id = UUID.randomUUID().toString(), userId = "local", createdAt = now, updatedAt = now)
+        geofencesFlow.value = geofencesFlow.value + item
+        persistToDisk()
+    }
+
+    override suspend fun deleteGeofence(geofenceId: String): Result<Unit> = runCatching {
+        geofencesFlow.value = geofencesFlow.value.filterNot { it.id == geofenceId }
+        persistToDisk()
+    }
+
+    private fun loadFromDisk() {
+        try {
+            if (!storeFile.exists()) return
+            val root = JSONObject(storeFile.readText())
+
+            root.optJSONArray("vehicles")?.let { arr ->
+                val list = mutableListOf<Vehicle>()
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    list += Vehicle(
+                        id = o.optString("id", UUID.randomUUID().toString()),
+                        userId = "local",
+                        name = o.optString("name", "Model 3"),
+                        model = o.optString("model", "Model 3"),
+                        trim = o.optString("trim", ""),
+                        originalCapacityKwh = o.optDouble("originalCapacityKwh", 75.0),
+                        currentCapacityKwh = o.optDouble("currentCapacityKwh", 75.0),
+                        originalRangeKm = o.optDouble("originalRangeKm", 560.0),
+                        ratedEfficiencyWhKm = o.optDouble("ratedEfficiencyWhKm", 138.0),
+                        odometerKm = o.optDouble("odometerKm", 0.0),
+                        batteryLevel = o.optInt("batteryLevel", 80),
+                        chargeLimitSoc = o.optInt("chargeLimitSoc", 80),
+                        ratedRangeKm = o.optDouble("ratedRangeKm", 440.0),
+                        state = o.optString("state", VehicleState.PARKED.name),
+                        softwareVersion = o.optString("softwareVersion", ""),
+                        insideTempC = o.optDouble("insideTempC", 21.0),
+                        outsideTempC = o.optDouble("outsideTempC", 18.0),
+                        sentryActive = o.optBoolean("sentryActive", false),
+                        climateActive = o.optBoolean("climateActive", false),
+                        pluggedIn = o.optBoolean("pluggedIn", false)
+                    )
+                }
+                vehiclesFlow.value = list
+            }
+
+            root.optJSONArray("drives")?.let { arr ->
+                val list = mutableListOf<DriveSession>()
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    list += DriveSession(
+                        id = o.optString("id", UUID.randomUUID().toString()),
+                        userId = "local",
+                        vehicleId = o.optString("vehicleId"),
+                        startAddress = o.optString("startAddress"),
+                        endAddress = o.optString("endAddress"),
+                        dateLabel = o.optString("dateLabel"),
+                        distanceKm = o.optDouble("distanceKm", 0.0),
+                        durationMin = o.optInt("durationMin", 1),
+                        startBattery = o.optInt("startBattery", 80),
+                        endBattery = o.optInt("endBattery", 70),
+                        energyUsedKwh = o.optDouble("energyUsedKwh", 0.0),
+                        efficiencyWhKm = o.optDouble("efficiencyWhKm", 145.0),
+                        avgSpeedKmh = o.optDouble("avgSpeedKmh", 0.0),
+                        maxSpeedKmh = o.optDouble("maxSpeedKmh", 0.0),
+                        outsideTempC = o.optDouble("outsideTempC", 18.0),
+                        elevationGainM = o.optInt("elevationGainM", 0),
+                        estimatedCost = o.optDouble("estimatedCost", 0.0)
+                    )
+                }
+                drivesFlow.value = list
+            }
+
+            root.optJSONArray("charges")?.let { arr ->
+                val list = mutableListOf<ChargeSession>()
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    list += ChargeSession(
+                        id = o.optString("id", UUID.randomUUID().toString()),
+                        userId = "local",
+                        vehicleId = o.optString("vehicleId"),
+                        locationName = o.optString("locationName"),
+                        dateLabel = o.optString("dateLabel"),
+                        chargerType = o.optString("chargerType", ChargerType.AC.name),
+                        startBattery = o.optInt("startBattery", 20),
+                        endBattery = o.optInt("endBattery", 80),
+                        energyAddedKwh = o.optDouble("energyAddedKwh", 0.0),
+                        energyUsedKwh = o.optDouble("energyUsedKwh", 0.0),
+                        peakPowerKw = o.optDouble("peakPowerKw", 11.0),
+                        durationMin = o.optInt("durationMin", 30),
+                        costPerKwh = o.optDouble("costPerKwh", 0.16),
+                        totalCost = o.optDouble("totalCost", 0.0),
+                        outsideTempC = o.optDouble("outsideTempC", 18.0)
+                    )
+                }
+                chargesFlow.value = list
+            }
+
+            root.optJSONArray("batteryLogs")?.let { arr ->
+                val list = mutableListOf<BatteryHealthLog>()
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    list += BatteryHealthLog(
+                        id = o.optString("id", UUID.randomUUID().toString()),
+                        userId = "local",
+                        vehicleId = o.optString("vehicleId"),
+                        dateLabel = o.optString("dateLabel"),
+                        odometerKm = o.optDouble("odometerKm", 0.0),
+                        usableCapacityKwh = o.optDouble("usableCapacityKwh", 75.0),
+                        projectedRangeKm = o.optDouble("projectedRangeKm", 540.0),
+                        sohPercent = o.optDouble("sohPercent", 100.0),
+                        vampireDrainPctPerDay = o.optDouble("vampireDrainPctPerDay", 0.5),
+                        notes = o.optString("notes", "")
+                    )
+                }
+                batteryLogsFlow.value = list
+            }
+
+            root.optJSONArray("geofences")?.let { arr ->
+                val list = mutableListOf<Geofence>()
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    list += Geofence(
+                        id = o.optString("id", UUID.randomUUID().toString()),
+                        userId = "local",
+                        name = o.optString("name"),
+                        category = o.optString("category", GeofenceCategory.HOME.name),
+                        costPerKwh = o.optDouble("costPerKwh", 0.16),
+                        fixedFee = o.optDouble("fixedFee", 0.0),
+                        radiusMeters = o.optInt("radiusMeters", 50),
+                        address = o.optString("address", "")
+                    )
+                }
+                geofencesFlow.value = list
+            }
+        } catch (e: Exception) {
+            Log.w("LocalBridgeRepo", "Failed to load local store: ${e.message}")
+        }
+    }
+
+    private suspend fun persistToDisk() = withContext(Dispatchers.IO) {
+        try {
+            val root = JSONObject()
+            root.put("vehicles", JSONArray().apply {
+                vehiclesFlow.value.forEach { v ->
+                    put(JSONObject().apply {
+                        put("id", v.id)
+                        put("name", v.name)
+                        put("model", v.model)
+                        put("trim", v.trim)
+                        put("originalCapacityKwh", v.originalCapacityKwh)
+                        put("currentCapacityKwh", v.currentCapacityKwh)
+                        put("originalRangeKm", v.originalRangeKm)
+                        put("ratedEfficiencyWhKm", v.ratedEfficiencyWhKm)
+                        put("odometerKm", v.odometerKm)
+                        put("batteryLevel", v.batteryLevel)
+                        put("chargeLimitSoc", v.chargeLimitSoc)
+                        put("ratedRangeKm", v.ratedRangeKm)
+                        put("state", v.state)
+                        put("softwareVersion", v.softwareVersion)
+                        put("insideTempC", v.insideTempC)
+                        put("outsideTempC", v.outsideTempC)
+                        put("sentryActive", v.sentryActive)
+                        put("climateActive", v.climateActive)
+                        put("pluggedIn", v.pluggedIn)
+                    })
+                }
+            })
+            root.put("drives", JSONArray().apply {
+                drivesFlow.value.forEach { d ->
+                    put(JSONObject().apply {
+                        put("id", d.id)
+                        put("vehicleId", d.vehicleId)
+                        put("startAddress", d.startAddress)
+                        put("endAddress", d.endAddress)
+                        put("dateLabel", d.dateLabel)
+                        put("distanceKm", d.distanceKm)
+                        put("durationMin", d.durationMin)
+                        put("startBattery", d.startBattery)
+                        put("endBattery", d.endBattery)
+                        put("energyUsedKwh", d.energyUsedKwh)
+                        put("efficiencyWhKm", d.efficiencyWhKm)
+                        put("avgSpeedKmh", d.avgSpeedKmh)
+                        put("maxSpeedKmh", d.maxSpeedKmh)
+                        put("outsideTempC", d.outsideTempC)
+                        put("elevationGainM", d.elevationGainM)
+                        put("estimatedCost", d.estimatedCost)
+                    })
+                }
+            })
+            root.put("charges", JSONArray().apply {
+                chargesFlow.value.forEach { c ->
+                    put(JSONObject().apply {
+                        put("id", c.id)
+                        put("vehicleId", c.vehicleId)
+                        put("locationName", c.locationName)
+                        put("dateLabel", c.dateLabel)
+                        put("chargerType", c.chargerType)
+                        put("startBattery", c.startBattery)
+                        put("endBattery", c.endBattery)
+                        put("energyAddedKwh", c.energyAddedKwh)
+                        put("energyUsedKwh", c.energyUsedKwh)
+                        put("peakPowerKw", c.peakPowerKw)
+                        put("durationMin", c.durationMin)
+                        put("costPerKwh", c.costPerKwh)
+                        put("totalCost", c.totalCost)
+                        put("outsideTempC", c.outsideTempC)
+                    })
+                }
+            })
+            root.put("batteryLogs", JSONArray().apply {
+                batteryLogsFlow.value.forEach { b ->
+                    put(JSONObject().apply {
+                        put("id", b.id)
+                        put("vehicleId", b.vehicleId)
+                        put("dateLabel", b.dateLabel)
+                        put("odometerKm", b.odometerKm)
+                        put("usableCapacityKwh", b.usableCapacityKwh)
+                        put("projectedRangeKm", b.projectedRangeKm)
+                        put("sohPercent", b.sohPercent)
+                        put("vampireDrainPctPerDay", b.vampireDrainPctPerDay)
+                        put("notes", b.notes)
+                    })
+                }
+            })
+            root.put("geofences", JSONArray().apply {
+                geofencesFlow.value.forEach { g ->
+                    put(JSONObject().apply {
+                        put("id", g.id)
+                        put("name", g.name)
+                        put("category", g.category)
+                        put("costPerKwh", g.costPerKwh)
+                        put("fixedFee", g.fixedFee)
+                        put("radiusMeters", g.radiusMeters)
+                        put("address", g.address)
+                    })
+                }
+            })
+            storeFile.writeText(root.toString())
+        } catch (e: Exception) {
+            Log.w("LocalBridgeRepo", "Failed to save local store: ${e.message}")
         }
     }
 }

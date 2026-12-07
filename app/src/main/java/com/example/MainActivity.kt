@@ -65,6 +65,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.data.LocalBridgeTelemetryRepository
 import com.example.data.ServerConfigStore
 import com.example.data.TeslaFleetApiClient
 import com.example.data.TeslaMateApiClient
@@ -92,6 +93,7 @@ import com.example.ui.theme.SteelMuted
 import com.example.ui.theme.VoltMateTheme
 import com.example.viewmodel.VoltMateViewModel
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
@@ -126,23 +128,46 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun VoltMateRoot() {
-    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+    val context = LocalContext.current
+    val isFirebaseReady = remember(context) {
+        runCatching { FirebaseApp.getApps(context).isNotEmpty() }.getOrDefault(false)
+    }
+
+    if (!isFirebaseReady) {
+        key("local_bridge_session") {
+            VoltMateAuthenticatedApp(
+                useFirebase = false,
+                currentUserId = "local_bridge_user",
+                userDisplayName = "Modo Local / Servidor Windows",
+                userEmail = "APK sem google-services.json — sincronização via Servidor Windows"
+            )
+        }
+        return
+    }
+
+    var currentUser by remember {
+        mutableStateOf(runCatching { Firebase.auth.currentUser }.getOrNull())
+    }
 
     DisposableEffect(Unit) {
+        val authInstance = runCatching { Firebase.auth }.getOrNull()
         val listener = FirebaseAuth.AuthStateListener { auth ->
             currentUser = auth.currentUser
         }
-        Firebase.auth.addAuthStateListener(listener)
-        onDispose { Firebase.auth.removeAuthStateListener(listener) }
+        authInstance?.addAuthStateListener(listener)
+        onDispose { authInstance?.removeAuthStateListener(listener) }
     }
 
     val user = currentUser
     if (user == null) {
-        AuthScreen(onAuthSuccess = { currentUser = Firebase.auth.currentUser })
+        AuthScreen(onAuthSuccess = {
+            currentUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+        })
     } else {
         val uid = user.uid
         key(uid) {
             VoltMateAuthenticatedApp(
+                useFirebase = true,
                 currentUserId = uid,
                 userDisplayName = user.displayName ?: "",
                 userEmail = user.email
@@ -153,6 +178,7 @@ fun VoltMateRoot() {
 
 @Composable
 private fun VoltMateAuthenticatedApp(
+    useFirebase: Boolean,
     currentUserId: String,
     userDisplayName: String,
     userEmail: String?
@@ -162,16 +188,21 @@ private fun VoltMateAuthenticatedApp(
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
     val viewModel: VoltMateViewModel = viewModel(
-        key = currentUserId,
+        key = "${if (useFirebase) "fb" else "local"}_$currentUserId",
         factory = viewModelFactory {
             initializer {
                 val app = checkNotNull(this[APPLICATION_KEY]) {
                     "APPLICATION_KEY missing from CreationExtras"
                 }
-                val databaseId = app.getString(R.string.firestore_database_id)
-                val db = FirebaseFirestore.getInstance(databaseId)
+                val repo = if (useFirebase) {
+                    val databaseId = app.getString(R.string.firestore_database_id)
+                    val db = FirebaseFirestore.getInstance(databaseId)
+                    VoltMateRepository(db)
+                } else {
+                    LocalBridgeTelemetryRepository(app.applicationContext)
+                }
                 VoltMateViewModel(
-                    repository = VoltMateRepository(db),
+                    repository = repo,
                     serverConfigStore = ServerConfigStore(app.applicationContext),
                     apiClient = TeslaMateApiClient(),
                     fleetApiClient = TeslaFleetApiClient(),
@@ -377,6 +408,7 @@ private fun VoltMateAuthenticatedApp(
                                     VoltMateTab.SETTINGS -> SettingsGeofencesScreen(
                                         userEmail = userEmail,
                                         userDisplayName = userDisplayName,
+                                        isCloudAuthEnabled = useFirebase,
                                         vehicles = vehicles,
                                         geofences = geofences,
                                         serverConfig = serverConfig,
@@ -391,10 +423,12 @@ private fun VoltMateAuthenticatedApp(
                                         onApplyPairingCode = viewModel::applyPairingCodeAndSync,
                                         onSaveAndSyncFleet = viewModel::saveFleetConfigAndSync,
                                         onSignOutClick = {
-                                            signOutVoltMate(
-                                                credentialManager = credentialManager,
-                                                scope = scope
-                                            )
+                                            if (useFirebase) {
+                                                signOutVoltMate(
+                                                    credentialManager = credentialManager,
+                                                    scope = scope
+                                                )
+                                            }
                                         }
                                     )
                                 }
