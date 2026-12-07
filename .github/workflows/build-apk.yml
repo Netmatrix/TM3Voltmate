@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       build_type:
-        description: 'Tipo de build (release inclui APK assinado + Servidor Windows com Ponte Internet)'
+        description: 'Tipo de build (release inclui APK assinado + Servidor Windows)'
         required: true
         default: 'release'
         type: choice
@@ -40,20 +40,26 @@ jobs:
 
       - name: Accept Android SDK licenses
         run: |
-          if [ -n "$ANDROID_HOME" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
-            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          SDKMANAGER=""
+          if [ -n "$SDK_ROOT" ] && [ -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          elif [ -n "$SDK_ROOT" ] && [ -x "$SDK_ROOT/tools/bin/sdkmanager" ]; then
+            SDKMANAGER="$SDK_ROOT/tools/bin/sdkmanager"
+          fi
+          if [ -n "$SDKMANAGER" ]; then
+            set +o pipefail
+            yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
           fi
 
-      - name: Set up Gradle 9.3.1
+      - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '9.3.1'
 
       - name: Prepare debug keystore (matches Firebase SHA-1)
         run: |
           if [ ! -f debug.keystore ]; then
             if [ -f debug.keystore.base64 ]; then
-              base64 -d debug.keystore.base64 > debug.keystore
+              tr -d '[:space:]' < debug.keystore.base64 | base64 -d > debug.keystore
             else
               keytool -genkeypair -v -keystore debug.keystore \
                 -storepass android -alias androiddebugkey -keypass android \
@@ -63,12 +69,11 @@ jobs:
           fi
 
       - name: Restore google-services.json from secret (if missing)
-        if: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 != '' }}
         env:
           GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
-          if [ ! -f app/google-services.json ]; then
-            echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 -d > app/google-services.json
+          if [ ! -f app/google-services.json ] && [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '[:space:]' | base64 -d > app/google-services.json
           fi
 
       - name: Determine build variant
@@ -82,7 +87,9 @@ jobs:
 
       - name: Build Debug APK
         if: steps.variant.outputs.type == 'debug'
-        run: gradle :app:assembleDebug --stacktrace
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleDebug --stacktrace
 
       - name: Prepare Release Keystore & Build Release APK
         if: steps.variant.outputs.type == 'release'
@@ -93,11 +100,16 @@ jobs:
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
         run: |
           if [ -z "$KEYSTORE_BASE64" ] || [ -z "$STORE_PASSWORD" ] || [ -z "$KEY_PASSWORD" ]; then
-            echo "::error::Para gerar APK release, configura os Secrets KEYSTORE_BASE64, STORE_PASSWORD e KEY_PASSWORD no GitHub."
+            echo "::error::Para gerar APK release, executa primeiro a action 'Setup Release Signing Keys' ou configura os Secrets KEYSTORE_BASE64, STORE_PASSWORD e KEY_PASSWORD no GitHub."
             exit 1
           fi
-          echo "$KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_PATH"
-          gradle :app:assembleRelease --stacktrace
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$KEYSTORE_PATH"
+          # PKCS12 keystores use storepass as keypass; auto-align if legacy secrets differed
+          if keytool -list -keystore "$KEYSTORE_PATH" -storepass "$STORE_PASSWORD" 2>/dev/null | grep -qi "PKCS12"; then
+            export KEY_PASSWORD="$STORE_PASSWORD"
+          fi
+          chmod +x gradlew
+          ./gradlew :app:assembleRelease --stacktrace
 
       - name: Rename APK artifact
         id: apk
@@ -117,18 +129,18 @@ jobs:
           retention-days: 30
 
   build-windows-server:
-    name: Build Windows Server EXE + Internet Bridge (Release)
-    if: ${{ inputs.build_type == 'release' }}
+    name: Build Windows Server EXE + Internet Bridge & Direct Port (Release)
+    if: inputs.build_type == 'release'
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Go 1.22
+      - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.22'
+          go-version-file: server-win/go.mod
 
       - name: Run Windows server unit tests
         working-directory: server-win
@@ -144,16 +156,17 @@ jobs:
           go build -trimpath -ldflags="-s -w" -o TM3voltmate-Server.exe .
           ls -lh TM3voltmate-Server.exe
 
-      - name: Download cloudflared.exe (Internet Bridge)
+      - name: Download cloudflared.exe & Package Windows Bundle
         run: |
           mkdir -p dist-win
-          curl -fSL -o dist-win/cloudflared.exe \
+          curl -fSL --retry 3 --retry-delay 2 -o dist-win/cloudflared.exe \
             "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe"
           cp server-win/TM3voltmate-Server.exe dist-win/
+          cp server-win/Abrir-Portos-Windows.bat dist-win/
           cp server-win/LEIA-ME.txt dist-win/
           ls -lh dist-win/
 
-      - name: Upload Windows Server + Internet Bridge Artifact
+      - name: Upload Windows Server Artifact
         uses: actions/upload-artifact@v4
         with:
           name: TM3voltmate-Server-Windows-release-${{ inputs.windows_arch || 'amd64' }}
@@ -165,7 +178,7 @@ jobs:
           {
             echo "### Release TM3voltmate pronta"
             echo "- **Android APK**: \`TM3voltmate-release-apk\`"
-            echo "- **Servidor Windows + Ponte Internet**: \`TM3voltmate-Server-Windows-release-${{ inputs.windows_arch || 'amd64' }}\` (\`TM3voltmate-Server.exe\` + \`cloudflared.exe\` + \`LEIA-ME.txt\`)"
+            echo "- **Servidor Windows**: \`TM3voltmate-Server-Windows-release-${{ inputs.windows_arch || 'amd64' }}\` (\`TM3voltmate-Server.exe\` + \`cloudflared.exe\` + \`Abrir-Portos-Windows.bat\` + \`LEIA-ME.txt\`)"
             echo ""
-            echo "No Windows 11, extrai o pacote do servidor, executa \`TM3voltmate-Server.exe\`, abre \`http://localhost:8080\`, copia o **Código de Ponte** (\`tm3bridge://...\`) e cola na app Android em **Config → Servidor Windows & Ponte Internet**."
+            echo "No Windows 11, extrai o pacote, executa \`TM3voltmate-Server.exe\`, abre \`http://localhost:8080\` e escolhe **Ponte Internet (HTTPS)** ou **Acesso Direto (Porta TCP)**."
           } >> "$GITHUB_STEP_SUMMARY"

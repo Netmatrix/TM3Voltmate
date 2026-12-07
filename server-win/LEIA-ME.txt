@@ -1,29 +1,34 @@
 =========================================================
-  TM3voltmate Server - Windows 11 (Com Ponte Internet)
+  TM3voltmate Server - Windows 11
+  (Ponte Internet HTTPS + Opcao de Acesso Direto por Porta)
 =========================================================
 
 O que vem nesta pasta:
-  - TM3voltmate-Server.exe : Servidor nativo em memoria (sem Docker)
-  - cloudflared.exe        : Ponte HTTPS segura via Internet (sem abrir portas no router)
+  - TM3voltmate-Server.exe   : Servidor nativo em memoria (sem Docker)
+  - cloudflared.exe          : Ponte HTTPS automatica (sem mexer no router)
+  - Abrir-Portos-Windows.bat : Script rapido (Admin) para abrir a porta TCP 8080 na Firewall do Windows
 
-Como usar:
-1. Extrai todos os ficheiros desta pasta para o teu PC Windows 11.
-2. Faz duplo clique em "TM3voltmate-Server.exe".
-   - O servidor arranca em memoria e abre automaticamente uma ponte HTTPS via Internet.
-   - Se quiseres correr 100% em RAM sem gravar ficheiros JSON:
-     TM3voltmate-Server.exe --memory-only
-3. Abre no navegador do PC:
-     http://localhost:8080
-4. No painel local:
-   - (Opcional) Cola o teu Tesla Fleet Access Token para recolha automatica 24/7.
-   - Clica em "Copiar Codigo de Ponte" (tm3bridge://...).
-5. Na app Android TM3voltmate:
-   - Vai a aba "Config" -> "Servidor Windows / Ponte Internet".
-   - Cola o Codigo de Ponte (preenche automaticamente o URL HTTPS + Token)
-     e toca em "Ligar & Sincronizar Agora".
-   - A partir dai, PC Windows e App Android sincronizam nos dois sentidos
-     (estado do carro, viagens e carregamentos) via Internet (4G/5G/Wi-Fi).
+Modos de ligacao com a App Android:
+
+OPCAO A - Ponte Internet HTTPS (recomendada, zero configuracao no router):
+  1. Faz duplo clique em "TM3voltmate-Server.exe".
+  2. Abre http://localhost:8080 no navegador do PC.
+  3. Clica em "Copiar Codigo de Ponte" (tm3bridge://...).
+  4. Cola esse codigo na app Android em Config -> Servidor Windows & Ponte Internet.
+
+OPCAO B - Acesso Direto (abrindo os portos TCP):
+  1. (1a vez) Faz duplo clique em "Abrir-Portos-Windows.bat" para abrir a porta TCP 8080 na Firewall do Windows Defender (ou corre TM3voltmate-Server.exe como Administrador).
+  2. Abre http://localhost:8080 -> seccao "Acesso Direto" -> clica em "Ativar Acesso Direto & Abrir Portos".
+     - O servidor abre automaticamente a porta na Firewall do Windows e tenta mapear a porta no router via UPnP.
+     - Se o router tiver UPnP desligado, abre manualmente TCP 8080 -> IP local do PC no router.
+     - Tambem podes indicar um dominio DDNS (ex. DuckDNS) ou porta externa personalizada.
+  3. Copia o "Codigo de Acesso Direto" e cola na app Android.
+
+Flags opcionais por linha de comandos:
+  TM3voltmate-Server.exe --memory-only          (100% em RAM, sem ficheiros JSON)
+  TM3voltmate-Server.exe --direct --bridge=false (so Acesso Direto por porta)
+  TM3voltmate-Server.exe --port=8080            (alterar porta TCP local)
 
 Seguranca:
 - O painel de configuracao so abre em http://localhost:8080 no proprio PC.
-- O acesso via Internet exige sempre o API Token aleatorio (Bearer).
+- Qualquer acesso externo (Ponte ou Porta Direta) exige o API Token Bearer.

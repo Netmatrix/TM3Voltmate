@@ -34,14 +34,17 @@ var tryCloudflareRegex = regexp.MustCompile(`https://[a-zA-Z0-9-]+\.trycloudflar
 // --- Persistent / In-Memory Config & State ---
 
 type Config struct {
-	Port            int     `json:"port"`
-	APIToken        string  `json:"api_token"`
-	FleetRegion     string  `json:"fleet_region"`
-	FleetToken      string  `json:"fleet_token"`
-	VehicleTag      string  `json:"vehicle_tag"`
-	PollIntervalSec int     `json:"poll_interval_sec"`
-	TariffEurKwh    float64 `json:"tariff_eur_kwh"`
-	BridgeEnabled   bool    `json:"bridge_enabled"`
+	Port               int     `json:"port"`
+	APIToken           string  `json:"api_token"`
+	FleetRegion        string  `json:"fleet_region"`
+	FleetToken         string  `json:"fleet_token"`
+	VehicleTag         string  `json:"vehicle_tag"`
+	PollIntervalSec    int     `json:"poll_interval_sec"`
+	TariffEurKwh       float64 `json:"tariff_eur_kwh"`
+	BridgeEnabled      bool    `json:"bridge_enabled"`
+	DirectEnabled      bool    `json:"direct_enabled"`
+	DirectExternalPort int     `json:"direct_external_port"`
+	DirectPublicHost   string  `json:"direct_public_host"`
 }
 
 type TmStatusEnvelope struct {
@@ -254,6 +257,7 @@ type Server struct {
 	bridgeURL    string
 	bridgeStatus string
 	bridgeCancel context.CancelFunc
+	direct       DirectAccessState
 }
 
 func generateRandomToken(numBytes int) string {
@@ -264,7 +268,7 @@ func generateRandomToken(numBytes int) string {
 	return hex.EncodeToString(b)
 }
 
-func NewServer(baseDir string, port int, memoryOnly bool, enableBridge bool) *Server {
+func NewServer(baseDir string, port int, memoryOnly bool, enableBridge bool, enableDirect bool) *Server {
 	s := &Server{
 		baseDir:      baseDir,
 		configPath:   filepath.Join(baseDir, "tm3voltmate-config.json"),
@@ -272,13 +276,20 @@ func NewServer(baseDir string, port int, memoryOnly bool, enableBridge bool) *Se
 		memoryOnly:   memoryOnly,
 		httpClient:   &http.Client{Timeout: 15 * time.Second},
 		bridgeStatus: "Desligada",
+		direct: DirectAccessState{
+			ExternalPort:    port,
+			FirewallStatus:  "Desativado",
+			RouterUPnPState: "Desativado",
+		},
 		config: Config{
-			Port:            port,
-			APIToken:        generateRandomToken(20),
-			FleetRegion:     "EU",
-			PollIntervalSec: 60,
-			TariffEurKwh:    0.16,
-			BridgeEnabled:   enableBridge,
+			Port:               port,
+			APIToken:           generateRandomToken(20),
+			FleetRegion:        "EU",
+			PollIntervalSec:    60,
+			TariffEurKwh:       0.16,
+			BridgeEnabled:      enableBridge,
+			DirectEnabled:      enableDirect,
+			DirectExternalPort: port,
 		},
 		data: StoreData{
 			Status: TmCarStatus{
@@ -303,6 +314,9 @@ func NewServer(baseDir string, port int, memoryOnly bool, enableBridge bool) *Se
 		s.loadFiles()
 		if port != 8080 {
 			s.config.Port = port
+		}
+		if s.config.DirectExternalPort <= 0 {
+			s.config.DirectExternalPort = s.config.Port
 		}
 		s.saveConfigLocked()
 	}
@@ -331,6 +345,11 @@ func (s *Server) loadFiles() {
 				s.config.TariffEurKwh = cfg.TariffEurKwh
 			}
 			s.config.BridgeEnabled = cfg.BridgeEnabled
+			s.config.DirectEnabled = cfg.DirectEnabled
+			if cfg.DirectExternalPort > 0 && cfg.DirectExternalPort <= 65535 {
+				s.config.DirectExternalPort = cfg.DirectExternalPort
+			}
+			s.config.DirectPublicHost = cfg.DirectPublicHost
 		}
 	}
 	if raw, err := os.ReadFile(s.dataPath); err == nil {
@@ -884,6 +903,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/ui/config", s.handleSaveConfig)
 	mux.HandleFunc("/ui/sync", s.handleSyncNow)
 	mux.HandleFunc("/ui/bridge", s.handleToggleBridge)
+	mux.HandleFunc("/ui/direct", s.handleToggleDirect)
 	mux.HandleFunc("/api/v1/cars/", s.handleTeslaMateAPI)
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -1110,6 +1130,40 @@ func (s *Server) handleToggleBridge(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
+func (s *Server) handleToggleDirect(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
+	}
+	if !isDirectLocalRequest(r) {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
+	_ = r.ParseForm()
+	action := r.FormValue("action")
+
+	s.mu.Lock()
+	if extPort, err := strconv.Atoi(strings.TrimSpace(r.FormValue("direct_external_port"))); err == nil && extPort > 0 && extPort <= 65535 {
+		s.config.DirectExternalPort = extPort
+	}
+	if host := strings.TrimSpace(r.FormValue("direct_public_host")); host != "" || action == "start" {
+		s.config.DirectPublicHost = host
+	}
+	switch action {
+	case "stop":
+		s.config.DirectEnabled = false
+		s.saveConfigLocked()
+		s.mu.Unlock()
+		s.DisableDirectAccess()
+	default:
+		s.config.DirectEnabled = true
+		s.saveConfigLocked()
+		s.mu.Unlock()
+		s.EnableDirectAccess()
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
 var publicBridgeHTML = `<!doctype html>
 <html lang="pt"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>TM3voltmate Bridge</title>
@@ -1186,6 +1240,52 @@ var uiTmpl = template.Must(template.New("ui").Parse(`<!doctype html>
     <div><strong>API Token (Bearer):</strong><div class="mono">{{.Config.APIToken}}</div></div>
   </div>
 
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+      <div>
+        <div class="label">Acesso Direto (Abertura de Porta TCP na Firewall &amp; Router UPnP — Opção sem Túnel)</div>
+        <div style="margin-top:6px"><span class="pill {{if .Direct.Enabled}}ok{{end}}">{{if .Direct.Enabled}}Ativo (Porta TCP {{.Direct.ExternalPort}}){{else}}Desativado{{end}}</span></div>
+      </div>
+      <div class="row" style="margin-top:0">
+        {{if .Config.DirectEnabled}}
+          <form method="post" action="/ui/direct"><input type="hidden" name="action" value="stop"/><button type="submit" class="warn">Fechar Porta / Desativar</button></form>
+        {{end}}
+      </div>
+    </div>
+
+    <form method="post" action="/ui/direct">
+      <input type="hidden" name="action" value="start"/>
+      <div class="grid">
+        <div>
+          <label class="label">Porta Externa TCP (ex. 8080)</label>
+          <input type="number" name="direct_external_port" value="{{.Config.DirectExternalPort}}" min="1" max="65535" />
+        </div>
+        <div>
+          <label class="label">IP Público ou DDNS (opcional — vazio deteta IP automático)</label>
+          <input type="text" name="direct_public_host" value="{{.Config.DirectPublicHost}}" placeholder="Ex: meucarro.duckdns.org ou vazio" />
+        </div>
+      </div>
+      <button type="submit" class="sec">{{if .Config.DirectEnabled}}Atualizar &amp; Reabrir Portos{{else}}Ativar Acesso Direto &amp; Abrir Portos{{end}}</button>
+    </form>
+
+    {{if .Direct.Enabled}}
+    <div style="margin-top:12px;font-size:13px;color:#93A6BC">
+      <div><strong>Firewall Windows:</strong> {{.Direct.FirewallStatus}}</div>
+      <div style="margin-top:4px"><strong>Router (UPnP):</strong> {{.Direct.RouterUPnPState}}</div>
+    </div>
+    {{if .Direct.DirectURL}}
+    <div style="margin-top:10px"><strong>URL de Acesso Direto:</strong><div class="mono">{{.Direct.DirectURL}}</div></div>
+    <div style="margin-top:10px">
+      <strong>Código de Acesso Direto 1-Clique (cola na App Android):</strong>
+      <div id="directPairCode" class="mono">{{.DirectPairingCode}}</div>
+      <div class="row">
+        <button type="button" class="sec" onclick="navigator.clipboard.writeText(document.getElementById('directPairCode').innerText);this.innerText='Copiado!'">Copiar Código Direto</button>
+      </div>
+    </div>
+    {{end}}
+    {{end}}
+  </div>
+
   <div class="grid">
     <div class="card">
       <div class="label">Veículo &amp; Estado</div>
@@ -1252,27 +1352,37 @@ func (s *Server) handleWebUI(w http.ResponseWriter, r *http.Request) {
 	preferred := lanURL
 	if s.bridgeURL != "" {
 		preferred = s.bridgeURL
+	} else if s.direct.Enabled && s.direct.DirectURL != "" {
+		preferred = s.direct.DirectURL
+	}
+	directPair := ""
+	if s.direct.Enabled && s.direct.DirectURL != "" {
+		directPair = s.buildPairingCodeLocked(s.direct.DirectURL)
 	}
 	vm := struct {
-		Config           Config
-		Data             StoreData
-		LanURL           string
-		BridgeURL        string
-		BridgeStatus     string
-		BridgeConnecting bool
-		PairingCode      string
-		MemoryOnly       bool
-		HasFleetToken    bool
+		Config            Config
+		Data              StoreData
+		LanURL            string
+		BridgeURL         string
+		BridgeStatus      string
+		BridgeConnecting  bool
+		PairingCode       string
+		Direct            DirectAccessState
+		DirectPairingCode string
+		MemoryOnly        bool
+		HasFleetToken     bool
 	}{
-		Config:           s.config,
-		Data:             s.data,
-		LanURL:           lanURL,
-		BridgeURL:        s.bridgeURL,
-		BridgeStatus:     s.bridgeStatus,
-		BridgeConnecting: s.config.BridgeEnabled && s.bridgeURL == "" && strings.Contains(s.bridgeStatus, "A "),
-		PairingCode:      s.buildPairingCodeLocked(preferred),
-		MemoryOnly:       s.memoryOnly,
-		HasFleetToken:    strings.TrimSpace(s.config.FleetToken) != "",
+		Config:            s.config,
+		Data:              s.data,
+		LanURL:            lanURL,
+		BridgeURL:         s.bridgeURL,
+		BridgeStatus:      s.bridgeStatus,
+		BridgeConnecting:  (s.config.BridgeEnabled && s.bridgeURL == "" && strings.Contains(s.bridgeStatus, "A ")) || (s.config.DirectEnabled && s.direct.DirectURL == ""),
+		PairingCode:       s.buildPairingCodeLocked(preferred),
+		Direct:            s.direct,
+		DirectPairingCode: directPair,
+		MemoryOnly:        s.memoryOnly,
+		HasFleetToken:     strings.TrimSpace(s.config.FleetToken) != "",
 	}
 	s.mu.RUnlock()
 
@@ -1329,6 +1439,7 @@ func main() {
 	port := flag.Int("port", 8080, "Porta HTTP do servidor")
 	memoryOnly := flag.Bool("memory-only", false, "Correr 100% em memoria RAM sem gravar ficheiros JSON no disco")
 	bridge := flag.Bool("bridge", true, "Abrir automaticamente ponte HTTPS via Internet (cloudflared)")
+	direct := flag.Bool("direct", false, "Ativar acesso direto abrindo porta TCP na Firewall Windows e router UPnP")
 	flag.Parse()
 
 	exePath, err := os.Executable()
@@ -1337,18 +1448,22 @@ func main() {
 		baseDir = filepath.Dir(exePath)
 	}
 
-	srv := NewServer(baseDir, *port, *memoryOnly, *bridge)
+	srv := NewServer(baseDir, *port, *memoryOnly, *bridge, *direct)
 	srv.startPoller()
-	if *bridge {
+	if srv.config.BridgeEnabled {
 		srv.StartInternetBridge()
 		defer srv.StopInternetBridge()
+	}
+	if srv.config.DirectEnabled {
+		srv.EnableDirectAccess()
+		defer srv.DisableDirectAccess()
 	}
 
 	lanIP := detectLanIP()
 	addr := fmt.Sprintf("0.0.0.0:%d", srv.config.Port)
 
 	fmt.Println("=======================================================")
-	fmt.Println("  TM3voltmate Server (Windows Native + Ponte Internet)")
+	fmt.Println("  TM3voltmate Server (Windows Native + Ponte / Direto)")
 	fmt.Println("=======================================================")
 	fmt.Printf("  Painel Local:  http://localhost:%d\n", srv.config.Port)
 	fmt.Printf("  URL Wi-Fi LAN: http://%s:%d\n", lanIP, srv.config.Port)
@@ -1360,7 +1475,7 @@ func main() {
 		fmt.Printf("  Armazenamento: RAM + JSON em %s\n", baseDir)
 	}
 	fmt.Println("=======================================================")
-	fmt.Println("A iniciar ponte HTTPS via Internet... (abre http://localhost:8080)")
+	fmt.Println("Abre http://localhost:8080 para gerir Ponte Internet ou Acesso Direto (portos).")
 
 	log.Fatal(http.ListenAndServe(addr, srv.Routes()))
 }

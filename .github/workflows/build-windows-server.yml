@@ -17,17 +17,17 @@ permissions:
 
 jobs:
   build-windows-exe:
-    name: Build TM3voltmate-Server.exe + Internet Bridge (Windows)
+    name: Build TM3voltmate-Server.exe + Internet Bridge & Direct Port
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Go 1.22
+      - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.22'
+          go-version-file: server-win/go.mod
 
       - name: Run server unit tests
         working-directory: server-win
@@ -43,12 +43,13 @@ jobs:
           go build -trimpath -ldflags="-s -w" -o TM3voltmate-Server.exe .
           ls -lh TM3voltmate-Server.exe
 
-      - name: Package Windows bundle with cloudflared Internet Bridge
+      - name: Package Windows bundle with cloudflared & firewall port script
         run: |
           mkdir -p dist-win
-          curl -fSL -o dist-win/cloudflared.exe \
+          curl -fSL --retry 3 --retry-delay 2 -o dist-win/cloudflared.exe \
             "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe"
           cp server-win/TM3voltmate-Server.exe dist-win/
+          cp server-win/Abrir-Portos-Windows.bat dist-win/
           cp server-win/LEIA-ME.txt dist-win/
           ls -lh dist-win/
 

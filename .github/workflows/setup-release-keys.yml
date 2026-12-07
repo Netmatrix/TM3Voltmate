@@ -44,7 +44,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GH_SECRETS_TOKEN }}
           OVERWRITE: ${{ inputs.overwrite_existing }}
         run: |
-          EXISTING=$(gh secret list --repo "${{ github.repository }}" --json name --jq '.[].name')
+          EXISTING=$(gh secret list --repo "${{ github.repository }}" --json name --jq '.[].name' || true)
           if echo "$EXISTING" | grep -qE '^(KEYSTORE_BASE64|STORE_PASSWORD|KEY_PASSWORD)$'; then
             if [ "$OVERWRITE" != "true" ]; then
               echo "::error::Já existem secrets de release (KEYSTORE_BASE64 / STORE_PASSWORD / KEY_PASSWORD). Ativa 'overwrite_existing' se quiseres mesmo substituí-los."
@@ -62,10 +62,10 @@ jobs:
           SAFE_CN=$(printf '%s' "$DNAME_CN" | tr -cd '[:alnum:] ._-' | cut -c1-60)
           [ -z "$SAFE_CN" ] && SAFE_CN="TM3voltmate"
 
+          # PKCS12 requires matching storepass and keypass
           STORE_PASSWORD=$(openssl rand -hex 24)
-          KEY_PASSWORD=$(openssl rand -hex 24)
+          KEY_PASSWORD="$STORE_PASSWORD"
           echo "::add-mask::$STORE_PASSWORD"
-          echo "::add-mask::$KEY_PASSWORD"
 
           KEYSTORE_FILE="/tmp/my-upload-key.jks"
           rm -f "$KEYSTORE_FILE"

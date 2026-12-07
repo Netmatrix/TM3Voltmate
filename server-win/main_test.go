@@ -9,7 +9,7 @@ import (
 )
 
 func TestAPIEndpointsAndBidirectionalSync(t *testing.T) {
-	srv := NewServer(t.TempDir(), 8080, true, false)
+	srv := NewServer(t.TempDir(), 8080, true, false, false)
 	handler := srv.Routes()
 
 	// 1. Unauthorized API call must fail with 401
@@ -32,13 +32,21 @@ func TestAPIEndpointsAndBidirectionalSync(t *testing.T) {
 		t.Fatalf("API token must never be exposed on proxied internet requests")
 	}
 
-	// 3. Proxied POST to /ui/config must be forbidden
+	// 3. Proxied POST to /ui/config and /ui/direct must be forbidden
 	cfgReq := httptest.NewRequest(http.MethodPost, "/ui/config", nil)
 	cfgReq.Header.Set("CF-Ray", "test-ray")
 	rrCfg := httptest.NewRecorder()
 	handler.ServeHTTP(rrCfg, cfgReq)
 	if rrCfg.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 for proxied config change, got %d", rrCfg.Code)
+	}
+
+	dirReq := httptest.NewRequest(http.MethodPost, "/ui/direct", nil)
+	dirReq.RemoteAddr = "203.0.113.50:54321"
+	rrDir := httptest.NewRecorder()
+	handler.ServeHTTP(rrDir, dirReq)
+	if rrDir.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for remote /ui/direct toggle, got %d", rrDir.Code)
 	}
 
 	// 4. Authorized GET /status succeeds
