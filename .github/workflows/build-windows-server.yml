@@ -1,0 +1,60 @@
+name: Build Windows Server EXE
+
+on:
+  workflow_dispatch:
+    inputs:
+      arch:
+        description: 'Arquitetura Windows'
+        required: true
+        default: 'amd64'
+        type: choice
+        options:
+          - amd64
+          - arm64
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows-exe:
+    name: Build TM3voltmate-Server.exe + Internet Bridge (Windows)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go 1.22
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+
+      - name: Run server unit tests
+        working-directory: server-win
+        run: go test -v ./...
+
+      - name: Cross-compile standalone Windows EXE
+        working-directory: server-win
+        env:
+          GOOS: windows
+          GOARCH: ${{ inputs.arch }}
+          CGO_ENABLED: '0'
+        run: |
+          go build -trimpath -ldflags="-s -w" -o TM3voltmate-Server.exe .
+          ls -lh TM3voltmate-Server.exe
+
+      - name: Package Windows bundle with cloudflared Internet Bridge
+        run: |
+          mkdir -p dist-win
+          curl -fSL -o dist-win/cloudflared.exe \
+            "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe"
+          cp server-win/TM3voltmate-Server.exe dist-win/
+          cp server-win/LEIA-ME.txt dist-win/
+          ls -lh dist-win/
+
+      - name: Upload Windows Server Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TM3voltmate-Server-Windows-${{ inputs.arch }}
+          path: dist-win/
+          retention-days: 30

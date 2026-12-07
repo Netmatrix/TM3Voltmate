@@ -1,0 +1,109 @@
+name: Setup Release Signing Keys
+
+on:
+  workflow_dispatch:
+    inputs:
+      dname_cn:
+        description: 'Nome da app/autor no certificado (CN)'
+        required: true
+        default: 'TM3voltmate'
+        type: string
+      overwrite_existing:
+        description: 'Substituir chaves existentes? (CUIDADO: quebra atualizações de APKs já instalados)'
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  generate-and-store-keys:
+    name: Generate Release Keystore & Save GitHub Secrets
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Verify GH_SECRETS_TOKEN is configured
+        env:
+          GH_TOKEN: ${{ secrets.GH_SECRETS_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::O secret GH_SECRETS_TOKEN não está configurado. O GITHUB_TOKEN padrão não tem permissão para gravar Secrets."
+            echo "Cria um Fine-grained Personal Access Token no GitHub com permissão 'Secrets: Read and write' neste repositório e guarda-o como secret GH_SECRETS_TOKEN."
+            exit 1
+          fi
+
+      - name: Set up JDK 21 (keytool)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Check existing release secrets
+        env:
+          GH_TOKEN: ${{ secrets.GH_SECRETS_TOKEN }}
+          OVERWRITE: ${{ inputs.overwrite_existing }}
+        run: |
+          EXISTING=$(gh secret list --repo "${{ github.repository }}" --json name --jq '.[].name')
+          if echo "$EXISTING" | grep -qE '^(KEYSTORE_BASE64|STORE_PASSWORD|KEY_PASSWORD)$'; then
+            if [ "$OVERWRITE" != "true" ]; then
+              echo "::error::Já existem secrets de release (KEYSTORE_BASE64 / STORE_PASSWORD / KEY_PASSWORD). Ativa 'overwrite_existing' se quiseres mesmo substituí-los."
+              exit 1
+            fi
+          fi
+
+      - name: Generate keystore and upload to GitHub Secrets
+        env:
+          GH_TOKEN: ${{ secrets.GH_SECRETS_TOKEN }}
+          DNAME_CN: ${{ inputs.dname_cn }}
+        run: |
+          set -euo pipefail
+
+          SAFE_CN=$(printf '%s' "$DNAME_CN" | tr -cd '[:alnum:] ._-' | cut -c1-60)
+          [ -z "$SAFE_CN" ] && SAFE_CN="TM3voltmate"
+
+          STORE_PASSWORD=$(openssl rand -hex 24)
+          KEY_PASSWORD=$(openssl rand -hex 24)
+          echo "::add-mask::$STORE_PASSWORD"
+          echo "::add-mask::$KEY_PASSWORD"
+
+          KEYSTORE_FILE="/tmp/my-upload-key.jks"
+          rm -f "$KEYSTORE_FILE"
+
+          keytool -genkeypair -v \
+            -keystore "$KEYSTORE_FILE" \
+            -storetype PKCS12 \
+            -alias upload \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -storepass "$STORE_PASSWORD" \
+            -keypass "$KEY_PASSWORD" \
+            -dname "CN=${SAFE_CN}, OU=Android, O=${SAFE_CN}, C=PT"
+
+          KEYSTORE_B64=$(base64 -w 0 "$KEYSTORE_FILE")
+          echo "::add-mask::$KEYSTORE_B64"
+
+          printf '%s' "$KEYSTORE_B64" | gh secret set KEYSTORE_BASE64 --repo "${{ github.repository }}"
+          printf '%s' "$STORE_PASSWORD" | gh secret set STORE_PASSWORD --repo "${{ github.repository }}"
+          printf '%s' "$KEY_PASSWORD" | gh secret set KEY_PASSWORD --repo "${{ github.repository }}"
+
+          CERT_INFO=$(keytool -list -v -keystore "$KEYSTORE_FILE" -alias upload -storepass "$STORE_PASSWORD")
+          SHA1=$(echo "$CERT_INFO" | grep -E 'SHA1:|SHA-1:' | head -n1 | sed 's/.*SHA-*1:[[:space:]]*//')
+          SHA256=$(echo "$CERT_INFO" | grep -E 'SHA256:|SHA-256:' | head -n1 | sed 's/.*SHA-*256:[[:space:]]*//')
+
+          {
+            echo "## Chaves de Release Configuradas com Sucesso"
+            echo ""
+            echo "Secrets gravados no repositório: \`KEYSTORE_BASE64\`, \`STORE_PASSWORD\` e \`KEY_PASSWORD\` (alias \`upload\`)."
+            echo ""
+            echo "### Fingerprints Públicos do Certificado Release"
+            echo "- **SHA-1:** \`${SHA1}\`"
+            echo "- **SHA-256:** \`${SHA256}\`"
+            echo ""
+            echo "> **Importante para Google Sign-In na versão Release:** Adiciona os fingerprints SHA-1 e SHA-256 acima nas definições da app Android na Firebase Console."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f /tmp/my-upload-key.jks

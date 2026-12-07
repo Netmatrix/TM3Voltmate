@@ -1,0 +1,171 @@
+name: Build TM3voltmate APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: 'Tipo de build (release inclui APK assinado + Servidor Windows com Ponte Internet)'
+        required: true
+        default: 'release'
+        type: choice
+        options:
+          - release
+          - debug
+      windows_arch:
+        description: 'Arquitetura do Servidor Windows (usado em release)'
+        required: false
+        default: 'amd64'
+        type: choice
+        options:
+          - amd64
+          - arm64
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Accept Android SDK licenses
+        run: |
+          if [ -n "$ANDROID_HOME" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          fi
+
+      - name: Set up Gradle 9.3.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+
+      - name: Prepare debug keystore (matches Firebase SHA-1)
+        run: |
+          if [ ! -f debug.keystore ]; then
+            if [ -f debug.keystore.base64 ]; then
+              base64 -d debug.keystore.base64 > debug.keystore
+            else
+              keytool -genkeypair -v -keystore debug.keystore \
+                -storepass android -alias androiddebugkey -keypass android \
+                -keyalg RSA -keysize 2048 -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+            fi
+          fi
+
+      - name: Restore google-services.json from secret (if missing)
+        if: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 != '' }}
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          if [ ! -f app/google-services.json ]; then
+            echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 -d > app/google-services.json
+          fi
+
+      - name: Determine build variant
+        id: variant
+        run: |
+          if [ "${{ inputs.build_type }}" = "release" ]; then
+            echo "type=release" >> "$GITHUB_OUTPUT"
+          else
+            echo "type=debug" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build Debug APK
+        if: steps.variant.outputs.type == 'debug'
+        run: gradle :app:assembleDebug --stacktrace
+
+      - name: Prepare Release Keystore & Build Release APK
+        if: steps.variant.outputs.type == 'release'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$STORE_PASSWORD" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "::error::Para gerar APK release, configura os Secrets KEYSTORE_BASE64, STORE_PASSWORD e KEY_PASSWORD no GitHub."
+            exit 1
+          fi
+          echo "$KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_PATH"
+          gradle :app:assembleRelease --stacktrace
+
+      - name: Rename APK artifact
+        id: apk
+        run: |
+          BUILD_TYPE="${{ steps.variant.outputs.type }}"
+          SRC_APK="app/build/outputs/apk/${BUILD_TYPE}/app-${BUILD_TYPE}.apk"
+          OUT_APK="TM3voltmate-${BUILD_TYPE}.apk"
+          cp "$SRC_APK" "$OUT_APK"
+          echo "file=$OUT_APK" >> "$GITHUB_OUTPUT"
+          ls -lh "$OUT_APK"
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TM3voltmate-${{ steps.variant.outputs.type }}-apk
+          path: ${{ steps.apk.outputs.file }}
+          retention-days: 30
+
+  build-windows-server:
+    name: Build Windows Server EXE + Internet Bridge (Release)
+    if: ${{ inputs.build_type == 'release' }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go 1.22
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+
+      - name: Run Windows server unit tests
+        working-directory: server-win
+        run: go test -v ./...
+
+      - name: Cross-compile TM3voltmate-Server.exe
+        working-directory: server-win
+        env:
+          GOOS: windows
+          GOARCH: ${{ inputs.windows_arch || 'amd64' }}
+          CGO_ENABLED: '0'
+        run: |
+          go build -trimpath -ldflags="-s -w" -o TM3voltmate-Server.exe .
+          ls -lh TM3voltmate-Server.exe
+
+      - name: Download cloudflared.exe (Internet Bridge)
+        run: |
+          mkdir -p dist-win
+          curl -fSL -o dist-win/cloudflared.exe \
+            "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe"
+          cp server-win/TM3voltmate-Server.exe dist-win/
+          cp server-win/LEIA-ME.txt dist-win/
+          ls -lh dist-win/
+
+      - name: Upload Windows Server + Internet Bridge Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TM3voltmate-Server-Windows-release-${{ inputs.windows_arch || 'amd64' }}
+          path: dist-win/
+          retention-days: 30
+
+      - name: Publish Release Bundle Summary
+        run: |
+          {
+            echo "### Release TM3voltmate pronta"
+            echo "- **Android APK**: \`TM3voltmate-release-apk\`"
+            echo "- **Servidor Windows + Ponte Internet**: \`TM3voltmate-Server-Windows-release-${{ inputs.windows_arch || 'amd64' }}\` (\`TM3voltmate-Server.exe\` + \`cloudflared.exe\` + \`LEIA-ME.txt\`)"
+            echo ""
+            echo "No Windows 11, extrai o pacote do servidor, executa \`TM3voltmate-Server.exe\`, abre \`http://localhost:8080\`, copia o **Código de Ponte** (\`tm3bridge://...\`) e cola na app Android em **Config → Servidor Windows & Ponte Internet**."
+          } >> "$GITHUB_STEP_SUMMARY"

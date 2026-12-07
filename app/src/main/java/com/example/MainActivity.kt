@@ -388,6 +388,7 @@ private fun VoltMateAuthenticatedApp(
                                         onAddVehicleClick = { showAddVehicle = true },
                                         onDeleteVehicle = viewModel::deleteVehicle,
                                         onSaveAndSyncServer = viewModel::saveServerConfigAndSync,
+                                        onApplyPairingCode = viewModel::applyPairingCodeAndSync,
                                         onSaveAndSyncFleet = viewModel::saveFleetConfigAndSync,
                                         onSignOutClick = {
                                             signOutVoltMate(

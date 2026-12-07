@@ -1,11 +1,13 @@
 package com.example.data
 
 import android.content.Context
+import android.util.Base64
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
 import com.squareup.moshi.Json
 import com.squareup.moshi.JsonClass
 import com.squareup.moshi.Moshi
@@ -16,15 +18,16 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
+import retrofit2.HttpException
 import retrofit2.Retrofit
 import retrofit2.converter.moshi.MoshiConverterFactory
+import retrofit2.http.Body
 import retrofit2.http.GET
 import retrofit2.http.Header
+import retrofit2.http.POST
 import retrofit2.http.Path
 import retrofit2.http.Query
 import java.util.concurrent.TimeUnit
-
-import androidx.datastore.preferences.preferencesDataStore
 
 private val Context.voltMateServerDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "voltmate_teslamate_server"
@@ -88,7 +91,7 @@ class ServerConfigStore(private val context: Context) {
     }
 }
 
-// --- Real TeslaMateAPI (https://github.com/tobiasehlert/teslamateapi) Response DTOs ---
+// --- Real TeslaMateAPI & TM3voltmate Windows Bridge DTOs ---
 
 @JsonClass(generateAdapter = true)
 data class TmStatusEnvelope(
@@ -207,6 +210,30 @@ data class TmChargeBattery(
     @Json(name = "end_battery_level") val endBatteryLevel: Int? = null
 )
 
+@JsonClass(generateAdapter = true)
+data class BridgeSyncRequest(
+    val status: TmCarStatus? = null,
+    val drives: List<TmDriveItem> = emptyList(),
+    val charges: List<TmChargeItem> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class BridgeSyncResponse(
+    val status: String? = null,
+    @Json(name = "added_drives") val addedDrives: Int = 0,
+    @Json(name = "added_charges") val addedCharges: Int = 0,
+    @Json(name = "server_status") val serverStatus: TmCarStatus? = null,
+    val drives: List<TmDriveItem>? = null,
+    val charges: List<TmChargeItem>? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class PairingPayload(
+    @Json(name = "u") val url: String? = null,
+    @Json(name = "t") val token: String? = null,
+    @Json(name = "c") val carId: Int? = null
+)
+
 interface TeslaMateRetrofitApi {
     @GET("api/v1/cars/{carId}/status")
     suspend fun getCarStatus(
@@ -217,22 +244,32 @@ interface TeslaMateRetrofitApi {
     @GET("api/v1/cars/{carId}/drives")
     suspend fun getCarDrives(
         @Path("carId") carId: Int,
-        @Query("show") show: Int = 10,
+        @Query("show") show: Int = 30,
         @Header("Authorization") authorization: String?
     ): TmDrivesEnvelope
 
     @GET("api/v1/cars/{carId}/charges")
     suspend fun getCarCharges(
         @Path("carId") carId: Int,
-        @Query("show") show: Int = 10,
+        @Query("show") show: Int = 30,
         @Header("Authorization") authorization: String?
     ): TmChargesEnvelope
+
+    @POST("api/v1/cars/{carId}/sync")
+    suspend fun syncBidirectional(
+        @Path("carId") carId: Int,
+        @Header("Authorization") authorization: String?,
+        @Body payload: BridgeSyncRequest
+    ): BridgeSyncResponse
 }
 
 data class TeslaMateSyncResult(
     val status: TmCarStatus?,
     val recentDrives: List<TmDriveItem>,
-    val recentCharges: List<TmChargeItem>
+    val recentCharges: List<TmChargeItem>,
+    val bidirectionalSupported: Boolean = false,
+    val pushedDrivesToServer: Int = 0,
+    val pushedChargesToServer: Int = 0
 )
 
 class TeslaMateApiClient {
@@ -241,42 +278,148 @@ class TeslaMateApiClient {
         .build()
 
     private val okHttpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(20, TimeUnit.SECONDS)
         .build()
 
-    suspend fun fetchLiveTelemetry(config: TeslaMateServerConfig): Result<TeslaMateSyncResult> =
-        withContext(Dispatchers.IO) {
+    fun parsePairingCode(rawInput: String): Result<TeslaMateServerConfig> = runCatching {
+        val cleaned = rawInput.trim()
+        require(cleaned.startsWith("tm3bridge://", ignoreCase = true)) {
+            "O código deve começar por tm3bridge://"
+        }
+        val encoded = cleaned.substringAfter("://").trim()
+        require(encoded.isNotEmpty()) { "Código de ponte vazio." }
+        val jsonBytes = Base64.decode(encoded, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+        val payload = moshi.adapter(PairingPayload::class.java).fromJson(String(jsonBytes, Charsets.UTF_8))
+            ?: error("Código de ponte inválido.")
+        val url = payload.url?.trim().orEmpty()
+        require(url.startsWith("https://") || url.startsWith("http://")) {
+            "URL inválido dentro do código de ponte."
+        }
+        val token = payload.token?.trim().orEmpty()
+        require(token.isNotEmpty()) { "API Token ausente no código de ponte." }
+        TeslaMateServerConfig(
+            baseUrl = url,
+            apiToken = token,
+            carId = (payload.carId ?: 1).coerceAtLeast(1)
+        )
+    }
+
+    suspend fun syncWithServer(
+        config: TeslaMateServerConfig,
+        localVehicle: Vehicle?,
+        localDrives: List<DriveSession>,
+        localCharges: List<ChargeSession>
+    ): Result<TeslaMateSyncResult> = withContext(Dispatchers.IO) {
+        try {
+            val rawUrl = config.baseUrl.trim()
+            require(rawUrl.startsWith("http://") || rawUrl.startsWith("https://")) {
+                "O URL do servidor deve começar por http:// ou https://"
+            }
+            val normalizedUrl = if (rawUrl.endsWith("/")) rawUrl else "$rawUrl/"
+            val retrofit = Retrofit.Builder()
+                .baseUrl(normalizedUrl)
+                .client(okHttpClient)
+                .addConverterFactory(MoshiConverterFactory.create(moshi))
+                .build()
+
+            val api = retrofit.create(TeslaMateRetrofitApi::class.java)
+            val authHeader = config.apiToken.trim().takeIf { it.isNotEmpty() }?.let { "Bearer $it" }
+
+            val requestPayload = BridgeSyncRequest(
+                status = localVehicle?.toTmStatus(),
+                drives = localDrives.take(50).map { it.toTmDriveItem() },
+                charges = localCharges.take(50).map { it.toTmChargeItem() }
+            )
+
+            // Prefer bidirectional Windows Bridge sync; fall back to standard TeslaMateAPI GET if 404/405
             try {
-                val rawUrl = config.baseUrl.trim()
-                require(rawUrl.startsWith("http://") || rawUrl.startsWith("https://")) {
-                    "O URL do servidor deve começar por http:// ou https://"
-                }
-                val normalizedUrl = if (rawUrl.endsWith("/")) rawUrl else "$rawUrl/"
-                val retrofit = Retrofit.Builder()
-                    .baseUrl(normalizedUrl)
-                    .client(okHttpClient)
-                    .addConverterFactory(MoshiConverterFactory.create(moshi))
-                    .build()
-
-                val api = retrofit.create(TeslaMateRetrofitApi::class.java)
-                val authHeader = config.apiToken.trim().takeIf { it.isNotEmpty() }?.let { "Bearer $it" }
-
-                val statusResp = api.getCarStatus(config.carId, authHeader)
-                val drivesResp = runCatching { api.getCarDrives(config.carId, 10, authHeader) }.getOrNull()
-                val chargesResp = runCatching { api.getCarCharges(config.carId, 10, authHeader) }.getOrNull()
-
-                Result.success(
+                val resp = api.syncBidirectional(config.carId, authHeader, requestPayload)
+                return@withContext Result.success(
                     TeslaMateSyncResult(
-                        status = statusResp.data?.status,
-                        recentDrives = drivesResp?.data?.drives.orEmpty(),
-                        recentCharges = chargesResp?.data?.charges.orEmpty()
+                        status = resp.serverStatus,
+                        recentDrives = resp.drives.orEmpty(),
+                        recentCharges = resp.charges.orEmpty(),
+                        bidirectionalSupported = true,
+                        pushedDrivesToServer = resp.addedDrives,
+                        pushedChargesToServer = resp.addedCharges
                     )
                 )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Result.failure(e)
+            } catch (httpErr: HttpException) {
+                if (httpErr.code() != 404 && httpErr.code() != 405) {
+                    throw httpErr
+                }
             }
+
+            val statusResp = api.getCarStatus(config.carId, authHeader)
+            val drivesResp = runCatching { api.getCarDrives(config.carId, 30, authHeader) }.getOrNull()
+            val chargesResp = runCatching { api.getCarCharges(config.carId, 30, authHeader) }.getOrNull()
+
+            Result.success(
+                TeslaMateSyncResult(
+                    status = statusResp.data?.status,
+                    recentDrives = drivesResp?.data?.drives.orEmpty(),
+                    recentCharges = chargesResp?.data?.charges.orEmpty(),
+                    bidirectionalSupported = false
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
         }
+    }
+
+    private fun Vehicle.toTmStatus(): TmCarStatus = TmCarStatus(
+        displayName = name,
+        state = state.lowercase(),
+        odometer = odometerKm,
+        carStatus = TmCarFlags(sentryMode = sentryActive),
+        batteryDetails = TmBatteryDetails(
+            batteryLevel = batteryLevel,
+            ratedBatteryRange = ratedRangeKm,
+            usableBatteryLevel = batteryLevel
+        ),
+        chargingDetails = TmChargingDetails(
+            pluggedIn = pluggedIn,
+            chargeLimitSoc = chargeLimitSoc
+        ),
+        climateDetails = TmClimateDetails(
+            climateOn = climateActive,
+            insideTemp = insideTempC,
+            outsideTemp = outsideTempC
+        ),
+        carVersions = TmCarVersions(version = softwareVersion)
+    )
+
+    private fun DriveSession.toTmDriveItem(): TmDriveItem = TmDriveItem(
+        startAddress = startAddress,
+        endAddress = endAddress,
+        startDate = dateLabel,
+        distance = distanceKm,
+        durationMin = durationMin,
+        speedAvg = avgSpeedKmh,
+        speedMax = maxSpeedKmh,
+        outsideTempAvg = outsideTempC,
+        batteryDetails = TmDriveBattery(
+            startBatteryLevel = startBattery,
+            endBatteryLevel = endBattery
+        )
+    )
+
+    private fun ChargeSession.toTmChargeItem(): TmChargeItem = TmChargeItem(
+        address = locationName,
+        startDate = dateLabel,
+        chargeEnergyAdded = energyAddedKwh,
+        chargeEnergyUsed = energyUsedKwh,
+        durationMin = durationMin,
+        cost = totalCost,
+        outsideTempAvg = outsideTempC,
+        fastCharger = parsedChargerType != ChargerType.AC,
+        batteryDetails = TmChargeBattery(
+            startBatteryLevel = startBattery,
+            endBatteryLevel = endBattery
+        )
+    )
 }

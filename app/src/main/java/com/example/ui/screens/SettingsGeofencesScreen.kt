@@ -86,9 +86,11 @@ fun SettingsGeofencesScreen(
     onAddVehicleClick: () -> Unit,
     onDeleteVehicle: (String) -> Unit,
     onSaveAndSyncServer: (baseUrl: String, apiToken: String, carId: Int) -> Unit,
+    onApplyPairingCode: (pairingCode: String) -> Unit,
     onSaveAndSyncFleet: (region: TeslaFleetRegion, accessToken: String, vehicleTag: String) -> Unit,
     onSignOutClick: () -> Unit
 ) {
+    var pairingCode by remember { mutableStateOf("") }
     var baseUrl by remember { mutableStateOf(serverConfig.baseUrl) }
     var apiToken by remember { mutableStateOf(serverConfig.apiToken) }
     var carId by remember { mutableStateOf(serverConfig.carId.toString()) }
@@ -98,8 +100,8 @@ fun SettingsGeofencesScreen(
     var fleetVehicleTag by remember { mutableStateOf(fleetConfig.vehicleTag) }
 
     LaunchedEffect(serverConfig.baseUrl, serverConfig.apiToken, serverConfig.carId) {
-        if (baseUrl.isBlank() && serverConfig.baseUrl.isNotBlank()) baseUrl = serverConfig.baseUrl
-        if (apiToken.isBlank() && serverConfig.apiToken.isNotBlank()) apiToken = serverConfig.apiToken
+        if (serverConfig.baseUrl.isNotBlank()) baseUrl = serverConfig.baseUrl
+        if (serverConfig.apiToken.isNotBlank()) apiToken = serverConfig.apiToken
         carId = serverConfig.carId.toString()
     }
 
@@ -313,7 +315,7 @@ fun SettingsGeofencesScreen(
             }
         }
 
-        // Real TeslaMateAPI Self-Hosted Integration Card (Windows 11 / Docker)
+        // Windows Native Server + Internet Bridge / TeslaMateAPI Card
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -326,9 +328,9 @@ fun SettingsGeofencesScreen(
                         Icon(Icons.Rounded.CloudSync, contentDescription = null, tint = ElectricCyan)
                         Spacer(Modifier.width(8.dp))
                         Column {
-                            Text("Servidor TeslaMateAPI (Windows 11 / Docker)", style = MaterialTheme.typography.titleMedium)
+                            Text("Servidor Windows & Ponte Internet", style = MaterialTheme.typography.titleMedium)
                             Text(
-                                text = "Usa a pasta server/ com Docker Desktop no Windows 11 e liga pelo IP local ou Tailscale.",
+                                text = "Cola o Código de Ponte (tm3bridge://...) gerado no PC Windows para sincronizar via Internet (4G/5G/Wi-Fi) nos dois sentidos.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = SteelMuted
                             )
@@ -336,9 +338,36 @@ fun SettingsGeofencesScreen(
                     }
 
                     OutlinedTextField(
+                        value = pairingCode,
+                        onValueChange = { pairingCode = it },
+                        label = { Text("Código de Ponte 1-Clique (tm3bridge://...)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("bridge_pairing_code_input")
+                    )
+
+                    OutlinedButton(
+                        onClick = {
+                            onApplyPairingCode(pairingCode)
+                            pairingCode = ""
+                        },
+                        enabled = !isSyncingApi && pairingCode.trim().startsWith("tm3bridge://", ignoreCase = true),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("apply_pairing_code_button"),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, EmeraldCharge.copy(alpha = 0.7f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = EmeraldCharge)
+                    ) {
+                        Icon(Icons.Rounded.CloudSync, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Ligar Ponte Internet & Sincronizar")
+                    }
+
+                    OutlinedTextField(
                         value = baseUrl,
                         onValueChange = { baseUrl = it },
-                        label = { Text("URL Base (ex. http://192.168.1.50:8080)") },
+                        label = { Text("URL Ponte HTTPS ou LAN (ex. https://....trycloudflare.com)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth().testTag("teslamate_url_input")
                     )

@@ -1,0 +1,29 @@
+=========================================================
+  TM3voltmate Server - Windows 11 (Com Ponte Internet)
+=========================================================
+
+O que vem nesta pasta:
+  - TM3voltmate-Server.exe : Servidor nativo em memoria (sem Docker)
+  - cloudflared.exe        : Ponte HTTPS segura via Internet (sem abrir portas no router)
+
+Como usar:
+1. Extrai todos os ficheiros desta pasta para o teu PC Windows 11.
+2. Faz duplo clique em "TM3voltmate-Server.exe".
+   - O servidor arranca em memoria e abre automaticamente uma ponte HTTPS via Internet.
+   - Se quiseres correr 100% em RAM sem gravar ficheiros JSON:
+     TM3voltmate-Server.exe --memory-only
+3. Abre no navegador do PC:
+     http://localhost:8080
+4. No painel local:
+   - (Opcional) Cola o teu Tesla Fleet Access Token para recolha automatica 24/7.
+   - Clica em "Copiar Codigo de Ponte" (tm3bridge://...).
+5. Na app Android TM3voltmate:
+   - Vai a aba "Config" -> "Servidor Windows / Ponte Internet".
+   - Cola o Codigo de Ponte (preenche automaticamente o URL HTTPS + Token)
+     e toca em "Ligar & Sincronizar Agora".
+   - A partir dai, PC Windows e App Android sincronizam nos dois sentidos
+     (estado do carro, viagens e carregamentos) via Internet (4G/5G/Wi-Fi).
+
+Seguranca:
+- O painel de configuracao so abre em http://localhost:8080 no proprio PC.
+- O acesso via Internet exige sempre o API Token aleatorio (Bearer).

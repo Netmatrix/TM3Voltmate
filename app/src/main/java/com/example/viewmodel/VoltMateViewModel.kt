@@ -430,6 +430,16 @@ class VoltMateViewModel(
         }
     }
 
+    fun applyPairingCodeAndSync(rawPairingCode: String) {
+        apiClient.parsePairingCode(rawPairingCode)
+            .onSuccess { parsed ->
+                saveServerConfigAndSync(parsed.baseUrl, parsed.apiToken, parsed.carId)
+            }
+            .onFailure { err ->
+                _snackbarMessages.tryEmit(err.localizedMessage ?: "Código de ponte inválido.")
+            }
+    }
+
     fun saveServerConfigAndSync(baseUrl: String, apiToken: String, carId: Int) {
         viewModelScope.launch {
             serverConfigStore.saveConfig(baseUrl, apiToken, carId)
@@ -440,18 +450,27 @@ class VoltMateViewModel(
     fun syncWithTeslaMateServer(configOverride: TeslaMateServerConfig? = null) {
         val cfg = configOverride ?: serverConfig.value
         if (cfg.baseUrl.isBlank()) {
-            _snackbarMessages.tryEmit("Configura o URL do teu servidor TeslaMateAPI em Definições.")
+            _snackbarMessages.tryEmit("Configura a Ponte Internet ou o servidor Windows na aba Config.")
             return
         }
         viewModelScope.launch {
             _isSyncingApi.value = true
             try {
-                val result = apiClient.fetchLiveTelemetry(cfg)
+                val localCar = activeVehicle.value
+                val localDrives = activeDrives.value
+                val localCharges = activeCharges.value
+
+                val result = apiClient.syncWithServer(
+                    config = cfg,
+                    localVehicle = localCar,
+                    localDrives = localDrives,
+                    localCharges = localCharges
+                )
                 result.onSuccess { sync ->
-                    val car = activeVehicle.value
+                    var carIdForImport = localCar?.id
                     val status = sync.status
                     val nowLabel = SimpleDateFormat("dd MMM · HH:mm", Locale.getDefault()).format(Date())
-                    if (car != null && status != null) {
+                    if (localCar != null && status != null) {
                         val mappedState = when (status.state?.lowercase(Locale.ROOT)) {
                             "asleep" -> VehicleState.ASLEEP
                             "driving" -> VehicleState.DRIVING
@@ -460,46 +479,139 @@ class VoltMateViewModel(
                             else -> VehicleState.PARKED
                         }
                         repository.updateVehicleTelemetry(
-                            vehicleId = car.id,
-                            batteryLevel = status.batteryDetails?.batteryLevel ?: car.batteryLevel,
-                            chargeLimitSoc = status.chargingDetails?.chargeLimitSoc ?: car.chargeLimitSoc,
-                            ratedRangeKm = status.batteryDetails?.ratedBatteryRange ?: car.ratedRangeKm,
-                            odometerKm = status.odometer ?: car.odometerKm,
+                            vehicleId = localCar.id,
+                            batteryLevel = (status.batteryDetails?.batteryLevel ?: localCar.batteryLevel).coerceIn(0, 100),
+                            chargeLimitSoc = (status.chargingDetails?.chargeLimitSoc ?: localCar.chargeLimitSoc).coerceIn(50, 100),
+                            ratedRangeKm = (status.batteryDetails?.ratedBatteryRange ?: localCar.ratedRangeKm).coerceIn(0.0, 2000.0),
+                            odometerKm = (status.odometer ?: localCar.odometerKm).coerceIn(0.0, 2000000.0),
                             state = mappedState,
-                            softwareVersion = status.carVersions?.version ?: car.softwareVersion,
-                            insideTempC = status.climateDetails?.insideTemp ?: car.insideTempC,
-                            outsideTempC = status.climateDetails?.outsideTemp ?: car.outsideTempC,
-                            sentryActive = status.carStatus?.sentryMode ?: car.sentryActive,
-                            climateActive = status.climateDetails?.climateOn ?: car.climateActive,
-                            pluggedIn = status.chargingDetails?.pluggedIn ?: car.pluggedIn
+                            softwareVersion = (status.carVersions?.version ?: localCar.softwareVersion).take(40),
+                            insideTempC = (status.climateDetails?.insideTemp ?: localCar.insideTempC).coerceIn(-40.0, 80.0),
+                            outsideTempC = (status.climateDetails?.outsideTemp ?: localCar.outsideTempC).coerceIn(-50.0, 70.0),
+                            sentryActive = status.carStatus?.sentryMode ?: localCar.sentryActive,
+                            climateActive = status.climateDetails?.climateOn ?: localCar.climateActive,
+                            pluggedIn = status.chargingDetails?.pluggedIn ?: localCar.pluggedIn
                         )
-                    } else if (car == null && status != null) {
-                        repository.addVehicle(
+                    } else if (localCar == null && status != null) {
+                        val created = repository.addVehicle(
                             Vehicle(
-                                name = status.displayName ?: "TeslaMate Car #${cfg.carId}",
-                                model = "EV",
-                                trim = "TeslaMateAPI Sync",
-                                odometerKm = status.odometer ?: 0.0,
-                                batteryLevel = status.batteryDetails?.batteryLevel ?: 80,
-                                chargeLimitSoc = status.chargingDetails?.chargeLimitSoc ?: 80,
-                                ratedRangeKm = status.batteryDetails?.ratedBatteryRange ?: 400.0,
+                                name = (status.displayName?.takeIf { it.isNotBlank() } ?: "TM3 #${cfg.carId}").take(60),
+                                model = "Model 3",
+                                trim = "TM3voltmate Bridge",
+                                odometerKm = (status.odometer ?: 0.0).coerceIn(0.0, 2000000.0),
+                                batteryLevel = (status.batteryDetails?.batteryLevel ?: 80).coerceIn(0, 100),
+                                chargeLimitSoc = (status.chargingDetails?.chargeLimitSoc ?: 80).coerceIn(50, 100),
+                                ratedRangeKm = (status.batteryDetails?.ratedBatteryRange ?: 400.0).coerceIn(0.0, 2000.0),
                                 state = VehicleState.fromRaw(status.state).name,
-                                softwareVersion = status.carVersions?.version ?: "",
-                                insideTempC = status.climateDetails?.insideTemp ?: 20.0,
-                                outsideTempC = status.climateDetails?.outsideTemp ?: 18.0,
+                                softwareVersion = (status.carVersions?.version ?: "").take(40),
+                                insideTempC = (status.climateDetails?.insideTemp ?: 20.0).coerceIn(-40.0, 80.0),
+                                outsideTempC = (status.climateDetails?.outsideTemp ?: 18.0).coerceIn(-50.0, 70.0),
                                 sentryActive = status.carStatus?.sentryMode ?: false,
                                 climateActive = status.climateDetails?.climateOn ?: false,
                                 pluggedIn = status.chargingDetails?.pluggedIn ?: false
                             )
                         )
+                        carIdForImport = created.getOrNull()
+                        if (carIdForImport != null) {
+                            _selectedVehicleId.value = carIdForImport
+                        }
                     }
+
+                    // Pull & deduplicate new drives and charges from the Windows Server into Firestore
+                    var importedDrives = 0
+                    var importedCharges = 0
+                    if (carIdForImport != null) {
+                        val existingDriveKeys = localDrives.map {
+                            String.format(Locale.US, "%s|%.1f|%d|%d", it.dateLabel.trim(), it.distanceKm, it.startBattery, it.endBattery)
+                        }.toMutableSet()
+
+                        val carCapacity = localCar?.currentCapacityKwh ?: 75.0
+                        for (item in sync.recentDrives) {
+                            val dist = (item.distance ?: 0.0).coerceIn(0.0, 5000.0)
+                            if (dist <= 0.0) continue
+                            val dateLbl = (item.startDate?.trim()?.takeIf { it.isNotEmpty() } ?: nowLabel).take(40)
+                            val sBat = (item.batteryDetails?.startBatteryLevel ?: 80).coerceIn(0, 100)
+                            val eBat = (item.batteryDetails?.endBatteryLevel ?: 70).coerceIn(0, 100)
+                            val key = String.format(Locale.US, "%s|%.1f|%d|%d", dateLbl, dist, sBat, eBat)
+                            if (existingDriveKeys.add(key)) {
+                                val socDrop = (sBat - eBat).coerceAtLeast(0)
+                                val energyKwh = ((socDrop / 100.0) * carCapacity).coerceIn(0.0, 500.0)
+                                val effWhKm = if (dist > 0.0 && energyKwh > 0.0) {
+                                    ((energyKwh * 1000.0) / dist).coerceIn(0.0, 1000.0)
+                                } else 145.0
+                                val res = repository.addDrive(
+                                    DriveSession(
+                                        vehicleId = carIdForImport,
+                                        startAddress = (item.startAddress?.trim()?.takeIf { it.isNotEmpty() } ?: "Origem").take(120),
+                                        endAddress = (item.endAddress?.trim()?.takeIf { it.isNotEmpty() } ?: "Destino").take(120),
+                                        dateLabel = dateLbl,
+                                        distanceKm = dist,
+                                        durationMin = (item.durationMin ?: 1).coerceIn(1, 10000),
+                                        startBattery = sBat,
+                                        endBattery = eBat,
+                                        energyUsedKwh = energyKwh,
+                                        efficiencyWhKm = effWhKm,
+                                        avgSpeedKmh = (item.speedAvg ?: 0.0).coerceIn(0.0, 350.0),
+                                        maxSpeedKmh = (item.speedMax ?: 0.0).coerceIn(0.0, 400.0),
+                                        outsideTempC = (item.outsideTempAvg ?: 18.0).coerceIn(-50.0, 70.0),
+                                        elevationGainM = 0,
+                                        estimatedCost = (energyKwh * 0.16).coerceIn(0.0, 10000.0)
+                                    )
+                                )
+                                if (res.isSuccess) importedDrives++
+                            }
+                        }
+
+                        val existingChargeKeys = localCharges.map {
+                            String.format(Locale.US, "%s|%.1f|%d|%d", it.dateLabel.trim(), it.energyAddedKwh, it.startBattery, it.endBattery)
+                        }.toMutableSet()
+
+                        for (item in sync.recentCharges) {
+                            val added = (item.chargeEnergyAdded ?: 0.0).coerceIn(0.0, 500.0)
+                            if (added <= 0.0) continue
+                            val dateLbl = (item.startDate?.trim()?.takeIf { it.isNotEmpty() } ?: nowLabel).take(40)
+                            val sBat = (item.batteryDetails?.startBatteryLevel ?: 20).coerceIn(0, 100)
+                            val eBat = (item.batteryDetails?.endBatteryLevel ?: 80).coerceIn(0, 100)
+                            val key = String.format(Locale.US, "%s|%.1f|%d|%d", dateLbl, added, sBat, eBat)
+                            if (existingChargeKeys.add(key)) {
+                                val used = (item.chargeEnergyUsed?.takeIf { it > 0.0 } ?: (added * 1.08)).coerceIn(0.01, 600.0)
+                                val dur = (item.durationMin ?: 30).coerceIn(1, 10000)
+                                val cost = (item.cost ?: 0.0).coerceIn(0.0, 10000.0)
+                                val costPerKwh = if (used > 0.0) (cost / used).coerceIn(0.0, 20.0) else 0.0
+                                val peakKw = (added / (dur / 60.0)).coerceIn(1.0, 250.0)
+                                val cType = if (item.fastCharger == true) ChargerType.SUPERCHARGER.name else ChargerType.AC.name
+                                val res = repository.addCharge(
+                                    ChargeSession(
+                                        vehicleId = carIdForImport,
+                                        locationName = (item.address?.trim()?.takeIf { it.isNotEmpty() } ?: "Carregador").take(100),
+                                        dateLabel = dateLbl,
+                                        chargerType = cType,
+                                        startBattery = sBat,
+                                        endBattery = eBat,
+                                        energyAddedKwh = added,
+                                        energyUsedKwh = used,
+                                        peakPowerKw = peakKw,
+                                        durationMin = dur,
+                                        costPerKwh = costPerKwh,
+                                        totalCost = cost,
+                                        outsideTempC = (item.outsideTempAvg ?: 18.0).coerceIn(-50.0, 70.0)
+                                    )
+                                )
+                                if (res.isSuccess) importedCharges++
+                            }
+                        }
+                    }
+
                     serverConfigStore.updateLastSyncLabel(nowLabel)
-                    _snackbarMessages.tryEmit(
-                        "Sincronizado com TeslaMateAPI (${sync.recentDrives.size} viagens, ${sync.recentCharges.size} cargas lidas)."
-                    )
+                    val summary = if (sync.bidirectionalSupported) {
+                        "Ponte Windows sincronizada (App: +$importedDrives viagens, +$importedCharges cargas · PC: +${sync.pushedDrivesToServer} viagens, +${sync.pushedChargesToServer} cargas)."
+                    } else {
+                        "Sincronizado com servidor (+$importedDrives viagens, +$importedCharges cargas importadas)."
+                    }
+                    _snackbarMessages.tryEmit(summary)
                 }.onFailure { err ->
                     _snackbarMessages.tryEmit(
-                        "Falha na ligação TeslaMateAPI: ${err.localizedMessage ?: "verifica o URL e o token"}"
+                        "Falha na Ponte Windows: ${err.localizedMessage ?: "verifica o URL HTTPS e o token"}"
                     )
                 }
             } finally {
