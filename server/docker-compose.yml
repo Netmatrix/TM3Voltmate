@@ -1,0 +1,83 @@
+services:
+  teslamate:
+    image: teslamate/teslamate:latest
+    restart: unless-stopped
+    environment:
+      - ENCRYPTION_KEY=${ENCRYPTION_KEY}
+      - DATABASE_USER=${DATABASE_USER:-teslamate}
+      - DATABASE_PASS=${DATABASE_PASS}
+      - DATABASE_NAME=${DATABASE_NAME:-teslamate}
+      - DATABASE_HOST=database
+      - MQTT_HOST=mosquitto
+      - TZ=${TZ:-Europe/Lisbon}
+    ports:
+      - "4000:4000"
+    volumes:
+      - teslamate-import:/opt/app/import
+    cap_drop:
+      - all
+    depends_on:
+      - database
+      - mosquitto
+
+  database:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      - POSTGRES_USER=${DATABASE_USER:-teslamate}
+      - POSTGRES_PASSWORD=${DATABASE_PASS}
+      - POSTGRES_DB=${DATABASE_NAME:-teslamate}
+    volumes:
+      - teslamate-db:/var/lib/postgresql/data
+
+  grafana:
+    image: teslamate/grafana:latest
+    restart: unless-stopped
+    environment:
+      - DATABASE_USER=${DATABASE_USER:-teslamate}
+      - DATABASE_PASS=${DATABASE_PASS}
+      - DATABASE_NAME=${DATABASE_NAME:-teslamate}
+      - DATABASE_HOST=database
+      - TZ=${TZ:-Europe/Lisbon}
+    ports:
+      - "3000:3000"
+    volumes:
+      - teslamate-grafana-data:/var/lib/grafana
+    depends_on:
+      - database
+
+  mosquitto:
+    image: eclipse-mosquitto:2
+    restart: unless-stopped
+    command: mosquitto -c /mosquitto-no-auth.conf
+    volumes:
+      - mosquitto-conf:/mosquitto/config
+      - mosquitto-data:/mosquitto/data
+
+  teslamateapi:
+    image: tobiasehlert/teslamateapi:latest
+    restart: unless-stopped
+    environment:
+      - DATABASE_USER=${DATABASE_USER:-teslamate}
+      - DATABASE_PASS=${DATABASE_PASS}
+      - DATABASE_NAME=${DATABASE_NAME:-teslamate}
+      - DATABASE_HOST=database
+      - DATABASE_PORT=5432
+      - MQTT_HOST=mosquitto
+      - MQTT_PORT=1883
+      - ENCRYPTION_KEY=${ENCRYPTION_KEY}
+      - API_TOKEN=${API_TOKEN}
+      - TZ=${TZ:-Europe/Lisbon}
+    ports:
+      - "8080:8080"
+    depends_on:
+      - database
+      - mosquitto
+      - teslamate
+
+volumes:
+  teslamate-db:
+  teslamate-grafana-data:
+  teslamate-import:
+  mosquitto-conf:
+  mosquitto-data:

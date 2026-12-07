@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Allow local HTTP connections for self-hosted Windows 11 / LAN TeslaMateAPI servers -->
+    <base-config cleartextTrafficPermitted="true" />
+    <!-- Strictly enforce HTTPS for Tesla Fleet API and Google / Firebase endpoints -->
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">cloud.tesla.com</domain>
+        <domain includeSubdomains="true">cloud.tesla.cn</domain>
+        <domain includeSubdomains="true">googleapis.com</domain>
+        <domain includeSubdomains="true">firebaseio.com</domain>
+    </domain-config>
+</network-security-config>

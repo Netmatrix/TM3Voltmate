@@ -1,0 +1,183 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated EV owner preferences and active vehicle reference.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
+        "displayName": { "type": "string", "description": "User display name." },
+        "email": { "type": "string", "description": "User email address (private to owner)." },
+        "currency": { "type": "string", "description": "Currency symbol or ISO code (e.g., EUR, USD)." },
+        "distanceUnit": { "type": "string", "enum": ["km", "mi"], "description": "Preferred distance unit." },
+        "activeVehicleId": { "type": "string", "description": "Currently selected vehicle document ID." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "displayName", "currency", "distanceUnit", "createdAt", "updatedAt"]
+    },
+    "Vehicle": {
+      "title": "Vehicle",
+      "description": "Electric vehicle profile and latest telemetry snapshot.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "name": { "type": "string", "description": "Vehicle nickname." },
+        "model": { "type": "string", "description": "Vehicle model name." },
+        "trim": { "type": "string", "description": "Trim / battery pack specification." },
+        "originalCapacityKwh": { "type": "number", "description": "Original usable battery capacity in kWh." },
+        "currentCapacityKwh": { "type": "number", "description": "Latest estimated usable battery capacity in kWh." },
+        "originalRangeKm": { "type": "number", "description": "Original rated range at 100% SoC in km." },
+        "ratedEfficiencyWhKm": { "type": "number", "description": "EPA/WLTP rated consumption in Wh/km." },
+        "odometerKm": { "type": "number", "description": "Current odometer reading in km." },
+        "batteryLevel": { "type": "integer", "description": "Current state of charge (0-100%)." },
+        "chargeLimitSoc": { "type": "integer", "description": "Configured charge limit (50-100%)." },
+        "ratedRangeKm": { "type": "number", "description": "Current rated range remaining in km." },
+        "state": { "type": "string", "enum": ["PARKED", "ASLEEP", "DRIVING", "CHARGING", "ONLINE"], "description": "Current vehicle telemetry state." },
+        "softwareVersion": { "type": "string", "description": "Installed vehicle firmware version." },
+        "insideTempC": { "type": "number", "description": "Cabin temperature in Celsius." },
+        "outsideTempC": { "type": "number", "description": "Exterior temperature in Celsius." },
+        "sentryActive": { "type": "boolean", "description": "Whether Sentry mode is active." },
+        "climateActive": { "type": "boolean", "description": "Whether HVAC climate is active." },
+        "pluggedIn": { "type": "boolean", "description": "Whether charge cable is connected." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "userId", "name", "model", "trim", "originalCapacityKwh", "currentCapacityKwh",
+        "originalRangeKm", "ratedEfficiencyWhKm", "odometerKm", "batteryLevel",
+        "chargeLimitSoc", "ratedRangeKm", "state", "softwareVersion", "insideTempC",
+        "outsideTempC", "sentryActive", "climateActive", "pluggedIn", "createdAt", "updatedAt"
+      ]
+    },
+    "DriveSession": {
+      "title": "DriveSession",
+      "description": "Logged EV driving session with efficiency and telemetry stats.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "vehicleId": { "type": "string" },
+        "startAddress": { "type": "string" },
+        "endAddress": { "type": "string" },
+        "dateLabel": { "type": "string" },
+        "distanceKm": { "type": "number" },
+        "durationMin": { "type": "integer" },
+        "startBattery": { "type": "integer" },
+        "endBattery": { "type": "integer" },
+        "energyUsedKwh": { "type": "number" },
+        "efficiencyWhKm": { "type": "number" },
+        "avgSpeedKmh": { "type": "number" },
+        "maxSpeedKmh": { "type": "number" },
+        "outsideTempC": { "type": "number" },
+        "elevationGainM": { "type": "integer" },
+        "estimatedCost": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "vehicleId", "startAddress", "endAddress", "dateLabel",
+        "distanceKm", "durationMin", "startBattery", "endBattery", "energyUsedKwh",
+        "efficiencyWhKm", "avgSpeedKmh", "maxSpeedKmh", "outsideTempC",
+        "elevationGainM", "estimatedCost", "createdAt", "updatedAt"
+      ]
+    },
+    "ChargeSession": {
+      "title": "ChargeSession",
+      "description": "Logged EV charging session supporting AC, DC, and Supercharger analytics.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "vehicleId": { "type": "string" },
+        "locationName": { "type": "string" },
+        "dateLabel": { "type": "string" },
+        "chargerType": { "type": "string", "enum": ["AC", "DC", "SUPERCHARGER"] },
+        "startBattery": { "type": "integer" },
+        "endBattery": { "type": "integer" },
+        "energyAddedKwh": { "type": "number" },
+        "energyUsedKwh": { "type": "number" },
+        "peakPowerKw": { "type": "number" },
+        "durationMin": { "type": "integer" },
+        "costPerKwh": { "type": "number" },
+        "totalCost": { "type": "number" },
+        "outsideTempC": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "vehicleId", "locationName", "dateLabel", "chargerType",
+        "startBattery", "endBattery", "energyAddedKwh", "energyUsedKwh",
+        "peakPowerKw", "durationMin", "costPerKwh", "totalCost", "outsideTempC",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "BatteryHealthLog": {
+      "title": "BatteryHealthLog",
+      "description": "Longitudinal battery capacity, degradation, and vampire drain reading.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "vehicleId": { "type": "string" },
+        "dateLabel": { "type": "string" },
+        "odometerKm": { "type": "number" },
+        "usableCapacityKwh": { "type": "number" },
+        "projectedRangeKm": { "type": "number" },
+        "sohPercent": { "type": "number" },
+        "vampireDrainPctPerDay": { "type": "number" },
+        "notes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "vehicleId", "dateLabel", "odometerKm", "usableCapacityKwh",
+        "projectedRangeKm", "sohPercent", "vampireDrainPctPerDay", "notes",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "Geofence": {
+      "title": "Geofence",
+      "description": "Named charging/parking location with electricity tariff settings.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "name": { "type": "string" },
+        "category": { "type": "string", "enum": ["HOME", "WORK", "SUPERCHARGER", "PUBLIC", "OTHER"] },
+        "costPerKwh": { "type": "number" },
+        "fixedFee": { "type": "number" },
+        "radiusMeters": { "type": "integer" },
+        "address": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "name", "category", "costPerKwh", "fixedFee",
+        "radiusMeters", "address", "createdAt", "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private owner profile and preferences."
+    },
+    "/users/{userId}/vehicles/{vehicleId}": {
+      "schema": { "$ref": "#/entities/Vehicle" },
+      "description": "Owner's electric vehicles and latest telemetry snapshot."
+    },
+    "/users/{userId}/drives/{driveId}": {
+      "schema": { "$ref": "#/entities/DriveSession" },
+      "description": "Owner's logged EV trips and consumption stats."
+    },
+    "/users/{userId}/charges/{chargeId}": {
+      "schema": { "$ref": "#/entities/ChargeSession" },
+      "description": "Owner's logged AC/DC/Supercharger sessions and costs."
+    },
+    "/users/{userId}/batteryLogs/{logId}": {
+      "schema": { "$ref": "#/entities/BatteryHealthLog" },
+      "description": "Owner's battery degradation and vampire drain checkpoints."
+    },
+    "/users/{userId}/geofences/{geofenceId}": {
+      "schema": { "$ref": "#/entities/Geofence" },
+      "description": "Owner's geofences and charging tariff definitions."
+    }
+  }
+}

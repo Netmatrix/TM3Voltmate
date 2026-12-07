@@ -1,0 +1,6 @@
+{
+  "name": "TM3voltmate",
+  "description": "Telemetria, viagens, carregamentos, saúde da bateria e geofences para veículos elétricos inspirada no TeslaMate.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

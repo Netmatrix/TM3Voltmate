@@ -1,0 +1,15 @@
+<resources>
+    <string name="app_name">TM3voltmate</string>
+    <string name="auth_badge">TELEMETRIA EV · ESTILO TESLAMATE</string>
+    <string name="auth_subtitle">Monitoriza viagens, carregamentos AC/DC, saúde da bateria e custos do teu veículo elétrico na cloud.</string>
+    <string name="auth_hero_caption">COCKPIT DE TELEMETRIA &amp; ANÁLISE DE BATERIA</string>
+    <string name="auth_feat_charges_title">Cargas v2 &amp; Tarifas por Geofence</string>
+    <string name="auth_feat_charges_desc">Filtros AC/DC/Supercharger, eficiência real e custos por local.</string>
+    <string name="auth_feat_battery_title">Saúde &amp; Degradação da Bateria</string>
+    <string name="auth_feat_battery_desc">Curva SoH, capacidade útil em kWh, autonomia 100% e vampire drain.</string>
+    <string name="auth_feat_drives_title">Viagens, Consumo &amp; TeslaMateAPI</string>
+    <string name="auth_feat_drives_desc">Consumo em Wh/km, velocidades e sincronização com servidor TeslaMateAPI.</string>
+    <string name="sign_in_with_google">Continuar com Google</string>
+    <string name="auth_cloud_note">Os teus dados ficam sincronizados de forma privada na tua conta.</string>
+    <string name="cd_hero_ev_banner">Ilustração de veículo elétrico desportivo em estúdio escuro</string>
+</resources>

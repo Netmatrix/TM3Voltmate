@@ -1,0 +1,336 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isNum(val) {
+      return val is int || val is float;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    // --- Entity Validation Blueprints ---
+
+    function isValidUserProfile(data, userId) {
+      return data.userId == userId &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+             data.currency is string && data.currency.size() >= 1 && data.currency.size() <= 8 &&
+             data.distanceUnit in ['km', 'mi'] &&
+             (!('email' in data) || data.email == null || (data.email is string && data.email.size() <= 120)) &&
+             (!('activeVehicleId' in data) || data.activeVehicleId == null || (data.activeVehicleId is string && data.activeVehicleId.size() <= 128));
+    }
+
+    function isValidVehicle(data, userId) {
+      return data.userId == userId &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+             data.model is string && data.model.size() >= 1 && data.model.size() <= 60 &&
+             data.trim is string && data.trim.size() <= 60 &&
+             isNum(data.originalCapacityKwh) && data.originalCapacityKwh > 0 && data.originalCapacityKwh <= 300 &&
+             isNum(data.currentCapacityKwh) && data.currentCapacityKwh > 0 && data.currentCapacityKwh <= 300 &&
+             isNum(data.originalRangeKm) && data.originalRangeKm > 0 && data.originalRangeKm <= 2000 &&
+             isNum(data.ratedEfficiencyWhKm) && data.ratedEfficiencyWhKm >= 50 && data.ratedEfficiencyWhKm <= 500 &&
+             isNum(data.odometerKm) && data.odometerKm >= 0 && data.odometerKm <= 2000000 &&
+             data.batteryLevel is int && data.batteryLevel >= 0 && data.batteryLevel <= 100 &&
+             data.chargeLimitSoc is int && data.chargeLimitSoc >= 50 && data.chargeLimitSoc <= 100 &&
+             isNum(data.ratedRangeKm) && data.ratedRangeKm >= 0 && data.ratedRangeKm <= 2000 &&
+             data.state in ['PARKED', 'ASLEEP', 'DRIVING', 'CHARGING', 'ONLINE'] &&
+             data.softwareVersion is string && data.softwareVersion.size() <= 40 &&
+             isNum(data.insideTempC) && data.insideTempC >= -40 && data.insideTempC <= 80 &&
+             isNum(data.outsideTempC) && data.outsideTempC >= -50 && data.outsideTempC <= 70 &&
+             data.sentryActive is bool &&
+             data.climateActive is bool &&
+             data.pluggedIn is bool;
+    }
+
+    function isValidDrive(data, userId) {
+      return data.userId == userId &&
+             data.vehicleId is string && data.vehicleId.size() >= 1 && data.vehicleId.size() <= 128 &&
+             data.startAddress is string && data.startAddress.size() >= 1 && data.startAddress.size() <= 120 &&
+             data.endAddress is string && data.endAddress.size() >= 1 && data.endAddress.size() <= 120 &&
+             data.dateLabel is string && data.dateLabel.size() >= 1 && data.dateLabel.size() <= 40 &&
+             isNum(data.distanceKm) && data.distanceKm > 0 && data.distanceKm <= 5000 &&
+             data.durationMin is int && data.durationMin > 0 && data.durationMin <= 10000 &&
+             data.startBattery is int && data.startBattery >= 0 && data.startBattery <= 100 &&
+             data.endBattery is int && data.endBattery >= 0 && data.endBattery <= 100 &&
+             isNum(data.energyUsedKwh) && data.energyUsedKwh >= 0 && data.energyUsedKwh <= 500 &&
+             isNum(data.efficiencyWhKm) && data.efficiencyWhKm >= 0 && data.efficiencyWhKm <= 1000 &&
+             isNum(data.avgSpeedKmh) && data.avgSpeedKmh >= 0 && data.avgSpeedKmh <= 350 &&
+             isNum(data.maxSpeedKmh) && data.maxSpeedKmh >= 0 && data.maxSpeedKmh <= 400 &&
+             isNum(data.outsideTempC) && data.outsideTempC >= -50 && data.outsideTempC <= 70 &&
+             data.elevationGainM is int && data.elevationGainM >= -5000 && data.elevationGainM <= 10000 &&
+             isNum(data.estimatedCost) && data.estimatedCost >= 0 && data.estimatedCost <= 10000;
+    }
+
+    function isValidCharge(data, userId) {
+      return data.userId == userId &&
+             data.vehicleId is string && data.vehicleId.size() >= 1 && data.vehicleId.size() <= 128 &&
+             data.locationName is string && data.locationName.size() >= 1 && data.locationName.size() <= 100 &&
+             data.dateLabel is string && data.dateLabel.size() >= 1 && data.dateLabel.size() <= 40 &&
+             data.chargerType in ['AC', 'DC', 'SUPERCHARGER'] &&
+             data.startBattery is int && data.startBattery >= 0 && data.startBattery <= 100 &&
+             data.endBattery is int && data.endBattery >= 0 && data.endBattery <= 100 &&
+             isNum(data.energyAddedKwh) && data.energyAddedKwh > 0 && data.energyAddedKwh <= 500 &&
+             isNum(data.energyUsedKwh) && data.energyUsedKwh > 0 && data.energyUsedKwh <= 600 &&
+             isNum(data.peakPowerKw) && data.peakPowerKw > 0 && data.peakPowerKw <= 1000 &&
+             data.durationMin is int && data.durationMin > 0 && data.durationMin <= 10000 &&
+             isNum(data.costPerKwh) && data.costPerKwh >= 0 && data.costPerKwh <= 20 &&
+             isNum(data.totalCost) && data.totalCost >= 0 && data.totalCost <= 10000 &&
+             isNum(data.outsideTempC) && data.outsideTempC >= -50 && data.outsideTempC <= 70;
+    }
+
+    function isValidBatteryLog(data, userId) {
+      return data.userId == userId &&
+             data.vehicleId is string && data.vehicleId.size() >= 1 && data.vehicleId.size() <= 128 &&
+             data.dateLabel is string && data.dateLabel.size() >= 1 && data.dateLabel.size() <= 40 &&
+             isNum(data.odometerKm) && data.odometerKm >= 0 && data.odometerKm <= 2000000 &&
+             isNum(data.usableCapacityKwh) && data.usableCapacityKwh > 0 && data.usableCapacityKwh <= 300 &&
+             isNum(data.projectedRangeKm) && data.projectedRangeKm > 0 && data.projectedRangeKm <= 2000 &&
+             isNum(data.sohPercent) && data.sohPercent > 0 && data.sohPercent <= 105 &&
+             isNum(data.vampireDrainPctPerDay) && data.vampireDrainPctPerDay >= 0 && data.vampireDrainPctPerDay <= 50 &&
+             data.notes is string && data.notes.size() <= 200;
+    }
+
+    function isValidGeofence(data, userId) {
+      return data.userId == userId &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+             data.category in ['HOME', 'WORK', 'SUPERCHARGER', 'PUBLIC', 'OTHER'] &&
+             isNum(data.costPerKwh) && data.costPerKwh >= 0 && data.costPerKwh <= 20 &&
+             isNum(data.fixedFee) && data.fixedFee >= 0 && data.fixedFee <= 100 &&
+             data.radiusMeters is int && data.radiusMeters >= 10 && data.radiusMeters <= 5000 &&
+             data.address is string && data.address.size() <= 160;
+    }
+
+    // --- Collection Rules ---
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'currency', 'distanceUnit', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'currency', 'distanceUnit', 'activeVehicleId', 'createdAt', 'updatedAt']) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       isValidUserProfile(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'currency', 'distanceUnit', 'activeVehicleId', 'updatedAt']);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /vehicles/{vehicleId} {
+        allow get: if isOwner(userId) && isValidId(vehicleId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(vehicleId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'name', 'model', 'trim', 'originalCapacityKwh', 'currentCapacityKwh',
+                           'originalRangeKm', 'ratedEfficiencyWhKm', 'odometerKm', 'batteryLevel',
+                           'chargeLimitSoc', 'ratedRangeKm', 'state', 'softwareVersion', 'insideTempC',
+                           'outsideTempC', 'sentryActive', 'climateActive', 'pluggedIn', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'name', 'model', 'trim', 'originalCapacityKwh', 'currentCapacityKwh',
+                           'originalRangeKm', 'ratedEfficiencyWhKm', 'odometerKm', 'batteryLevel',
+                           'chargeLimitSoc', 'ratedRangeKm', 'state', 'softwareVersion', 'insideTempC',
+                           'outsideTempC', 'sentryActive', 'climateActive', 'pluggedIn', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         isValidVehicle(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(vehicleId) &&
+                         isValidVehicle(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'name', 'model', 'trim', 'originalCapacityKwh', 'currentCapacityKwh',
+                           'originalRangeKm', 'ratedEfficiencyWhKm', 'odometerKm', 'batteryLevel',
+                           'chargeLimitSoc', 'ratedRangeKm', 'state', 'softwareVersion', 'insideTempC',
+                           'outsideTempC', 'sentryActive', 'climateActive', 'pluggedIn', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(vehicleId);
+      }
+
+      match /drives/{driveId} {
+        allow get: if isOwner(userId) && isValidId(driveId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(driveId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'vehicleId', 'startAddress', 'endAddress', 'dateLabel',
+                           'distanceKm', 'durationMin', 'startBattery', 'endBattery', 'energyUsedKwh',
+                           'efficiencyWhKm', 'avgSpeedKmh', 'maxSpeedKmh', 'outsideTempC',
+                           'elevationGainM', 'estimatedCost', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'vehicleId', 'startAddress', 'endAddress', 'dateLabel',
+                           'distanceKm', 'durationMin', 'startBattery', 'endBattery', 'energyUsedKwh',
+                           'efficiencyWhKm', 'avgSpeedKmh', 'maxSpeedKmh', 'outsideTempC',
+                           'elevationGainM', 'estimatedCost', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         isValidDrive(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(driveId) &&
+                         isValidDrive(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'vehicleId', 'startAddress', 'endAddress', 'dateLabel',
+                           'distanceKm', 'durationMin', 'startBattery', 'endBattery', 'energyUsedKwh',
+                           'efficiencyWhKm', 'avgSpeedKmh', 'maxSpeedKmh', 'outsideTempC',
+                           'elevationGainM', 'estimatedCost', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(driveId);
+      }
+
+      match /charges/{chargeId} {
+        allow get: if isOwner(userId) && isValidId(chargeId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(chargeId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'vehicleId', 'locationName', 'dateLabel', 'chargerType',
+                           'startBattery', 'endBattery', 'energyAddedKwh', 'energyUsedKwh',
+                           'peakPowerKw', 'durationMin', 'costPerKwh', 'totalCost', 'outsideTempC',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'vehicleId', 'locationName', 'dateLabel', 'chargerType',
+                           'startBattery', 'endBattery', 'energyAddedKwh', 'energyUsedKwh',
+                           'peakPowerKw', 'durationMin', 'costPerKwh', 'totalCost', 'outsideTempC',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         isValidCharge(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(chargeId) &&
+                         isValidCharge(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'vehicleId', 'locationName', 'dateLabel', 'chargerType',
+                           'startBattery', 'endBattery', 'energyAddedKwh', 'energyUsedKwh',
+                           'peakPowerKw', 'durationMin', 'costPerKwh', 'totalCost', 'outsideTempC',
+                           'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(chargeId);
+      }
+
+      match /batteryLogs/{logId} {
+        allow get: if isOwner(userId) && isValidId(logId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(logId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'vehicleId', 'dateLabel', 'odometerKm', 'usableCapacityKwh',
+                           'projectedRangeKm', 'sohPercent', 'vampireDrainPctPerDay', 'notes',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'vehicleId', 'dateLabel', 'odometerKm', 'usableCapacityKwh',
+                           'projectedRangeKm', 'sohPercent', 'vampireDrainPctPerDay', 'notes',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         isValidBatteryLog(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(logId) &&
+                         isValidBatteryLog(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'vehicleId', 'dateLabel', 'odometerKm', 'usableCapacityKwh',
+                           'projectedRangeKm', 'sohPercent', 'vampireDrainPctPerDay', 'notes',
+                           'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(logId);
+      }
+
+      match /geofences/{geofenceId} {
+        allow get: if isOwner(userId) && isValidId(geofenceId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(geofenceId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'name', 'category', 'costPerKwh', 'fixedFee',
+                           'radiusMeters', 'address', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'name', 'category', 'costPerKwh', 'fixedFee',
+                           'radiusMeters', 'address', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         isValidGeofence(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(geofenceId) &&
+                         isValidGeofence(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'name', 'category', 'costPerKwh', 'fixedFee',
+                           'radiusMeters', 'address', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(geofenceId);
+      }
+    }
+  }
+}
