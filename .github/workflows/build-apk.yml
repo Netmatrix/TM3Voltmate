@@ -75,6 +75,9 @@ jobs:
           if [ ! -f app/google-services.json ] && [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
             printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '[:space:]' | base64 -d > app/google-services.json
           fi
+          if [ ! -f app/google-services.json ]; then
+            echo "::warning::app/google-services.json não encontrado. O APK vai compilar, mas para ativar Google Sign-In/Firebase configura o secret GOOGLE_SERVICES_JSON_BASE64 no GitHub."
+          fi
 
       - name: Determine build variant
         id: variant
